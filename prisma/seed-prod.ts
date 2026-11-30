@@ -229,7 +229,7 @@ async function main() {
         genderPreference: prop.genderPreference as any,
         foodOption: prop.foodOption as any,
         startingRent: prop.startingRent,
-        depositMonths: prop.depositMonths,
+        securityDeposit: prop.startingRent * prop.depositMonths,
         isPublished: true,
         verificationStatus: "APPROVED",
         address: {
@@ -240,7 +240,6 @@ async function main() {
             area: prop.area,
             pincode: prop.pincode,
             state: "Odisha",
-            country: "India",
             latitude: prop.latitude,
             longitude: prop.longitude,
           },
@@ -266,7 +265,7 @@ async function main() {
         floorNumber: 1,
         sharingType: prop.sharingType as any,
         monthlyRent: prop.rent,
-        depositAmount: prop.deposit,
+        securityDeposit: prop.deposit,
         isActive: true,
       },
     });
@@ -275,7 +274,7 @@ async function main() {
       await prisma.bed.create({
         data: {
           roomId: room.id,
-          bedLabel: `Bed ${i}`,
+          bedNumber: String(i),
           status: "AVAILABLE",
         },
       });

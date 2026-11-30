@@ -213,7 +213,7 @@ export async function GET(req: NextRequest) {
           genderPreference: p.genderPreference as any,
           foodOption: p.foodOption as any,
           startingRent: p.startingRent,
-          depositMonths: p.depositMonths,
+          securityDeposit: p.deposit,
           isPublished: true,
           verificationStatus: "APPROVED",
           address: {
