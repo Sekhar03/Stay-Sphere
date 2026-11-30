@@ -11,6 +11,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts",
+    "prisma:seed:prod": "tsx prisma/seed-prod.ts",
     "worker": "tsx src/jobs/rentReminderWorker.ts",
     "test": "vitest run",
     "test:e2e": "vitest run tests/unit/admin-e2e.test.ts tests/unit/business-flows-e2e.test.ts",

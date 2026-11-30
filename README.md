@@ -40,6 +40,10 @@ StaySphere is a production-grade Paying Guest (PG) Accommodation Discovery, 360�
    - BullMQ & Redis background worker scanning upcoming, due, and overdue rent schedules.
    - Automated email dispatch via Nodemailer / SMTP with HTML invoice templates.
 
+7. **Resilient Core UI States System**
+   - Standardized light/dark components for all 10 Core UI States: Empty, Loading, Error, Offline, Slow Network, Zero Search Results, Permission Denied, Session Expiry (with automatic draft persistence before auth teardown), Inline Form Validation, and Success States.
+   - See [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) for architecture diagrams and state-transition contracts.
+
 ---
 
 ## 📐 Architecture & Project Structure
@@ -82,9 +86,11 @@ pg/
 │   │   └── globals.css          # Tailwind CSS styles
 │   ├── components/
 │   │   ├── booking/             # BedSelector & RazorpayCheckoutButton
-│   │   ├── layout/              # Navbar & Footer
+│   │   ├── layout/              # Navbar, Footer, SiteChrome & GlobalUIStateMonitor
 │   │   ├── maps/                # PGMap & DistanceCalculator
+│   │   ├── ui/states/           # 10 Core UI States component suite
 │   │   └── viewer-3d/           # Three.js 360° PanoramaViewer
+│   ├── hooks/                   # useNetworkStatus, useSlowLoading, useDraftPersistence
 │   ├── jobs/
 │   │   └── rentReminderWorker.ts# BullMQ standalone cron worker
 │   └── lib/
@@ -99,7 +105,8 @@ pg/
 │   └── unit/
 │       ├── distance.test.ts     # Route distance & commute tests
 │       ├── payment.test.ts      # HMAC SHA256 payment signature tests
-│       └── reminders.test.ts    # Reminder scheduling rules tests
+│       ├── reminders.test.ts    # Reminder scheduling rules tests
+│       └── ui-states.test.ts    # Draft persistence, session expiry & inline validation tests
 ├── .env.example                 # Documented environment variables
 ├── package.json
 ├── tailwind.config.ts

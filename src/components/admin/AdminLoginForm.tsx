@@ -2,6 +2,20 @@
 
 import React, { useState } from "react";
 import { ShieldAlert, Lock, Mail, AlertCircle, ArrowRight, KeyRound, Loader2 } from "lucide-react";
+import { z } from "zod";
+import {
+  focusFirstInvalidField,
+  validateFieldsWithZod,
+  type FieldErrors,
+} from "@/lib/ui/formValidation";
+import { InlineFieldError, PermissionDeniedState } from "@/components/ui/states";
+
+const adminLoginSchema = z.object({
+  email: z.string().trim().email("Enter a valid administrator email address."),
+  password: z.string().min(6, "Password must be at least 6 characters."),
+});
+
+type AdminLoginField = "email" | "password";
 
 interface AdminLoginFormProps {
   onLoginSuccess?: () => void;
@@ -12,17 +26,28 @@ export default function AdminLoginForm({ onLoginSuccess }: AdminLoginFormProps) 
   const [password, setPassword] = useState("AdminStaySphere2026!#");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors<AdminLoginField>>({});
+  const [deniedRole, setDeniedRole] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
     setError(null);
+    setDeniedRole(null);
+
+    const validation = validateFieldsWithZod(adminLoginSchema, { email, password });
+    if (!validation.success) {
+      setFieldErrors(validation.fieldErrors);
+      focusFirstInvalidField(validation.fieldErrors);
+      return;
+    }
+    setFieldErrors({});
+    setLoading(true);
 
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: email.trim(), password }),
       });
 
       const data = await res.json();
@@ -31,7 +56,8 @@ export default function AdminLoginForm({ onLoginSuccess }: AdminLoginFormProps) 
       }
 
       if (data.user?.role !== "SUPER_ADMIN") {
-        throw new Error("Access restricted: This console is strictly for Super Administrators.");
+        setDeniedRole(data.user?.role || "TENANT");
+        return;
       }
 
       if (onLoginSuccess) {
@@ -50,7 +76,37 @@ export default function AdminLoginForm({ onLoginSuccess }: AdminLoginFormProps) 
     setEmail("admin@staysphere.in");
     setPassword("AdminStaySphere2026!#");
     setError(null);
+    setFieldErrors({});
+    setDeniedRole(null);
   };
+
+  if (deniedRole) {
+    return (
+      <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 bg-slate-950">
+        <div className="max-w-md w-full">
+          <PermissionDeniedState
+            theme="dark"
+            title="Administrative Console Restricted"
+            rationale="Your account is signed in, but platform governance, KYC verification, and infrastructure controls require Super Administrator privileges."
+            requiredRole="SUPER_ADMIN"
+            currentRole={deniedRole}
+            primaryAction={{
+              label: "Go to Your Dashboard",
+              href: deniedRole === "OWNER" ? "/owner/dashboard" : "/dashboard",
+            }}
+            secondaryAction={{
+              label: "Switch Account",
+              onClick: () => {
+                setDeniedRole(null);
+                setEmail("");
+                setPassword("");
+              },
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 bg-slate-950">
@@ -84,6 +140,7 @@ export default function AdminLoginForm({ onLoginSuccess }: AdminLoginFormProps) 
         {/* Error message — fades in */}
         {error && (
           <div
+            role="alert"
             className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-800 text-rose-300 text-xs flex items-center gap-2"
             style={{ animation: "staggerIn 200ms var(--ease-out) both" }}
           >
@@ -92,45 +149,75 @@ export default function AdminLoginForm({ onLoginSuccess }: AdminLoginFormProps) 
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <div>
-            <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
+            <label
+              htmlFor="admin-email"
+              className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5"
+            >
               Admin Identity Email
             </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                id="admin-email"
+                name="email"
                 type="email"
-                required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                }}
+                aria-invalid={Boolean(fieldErrors.email)}
+                aria-describedby={fieldErrors.email ? "admin-email-error" : undefined}
                 placeholder="admin@staysphere.in"
-                className="w-full bg-slate-800/70 border border-slate-700 rounded-xl pl-10 pr-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500"
+                className={`w-full bg-slate-800/70 border rounded-xl pl-10 pr-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 ${
+                  fieldErrors.email
+                    ? "border-rose-500 focus:ring-rose-500/40"
+                    : "border-slate-700 focus:ring-rose-500/40 focus:border-rose-500"
+                }`}
                 style={{
                   transition: "border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out)",
                 }}
               />
             </div>
+            <InlineFieldError id="admin-email-error" message={fieldErrors.email} theme="dark" />
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
+            <label
+              htmlFor="admin-password"
+              className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5"
+            >
               Master Security Key / Password
             </label>
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                id="admin-password"
+                name="password"
                 type="password"
-                required
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (fieldErrors.password) {
+                    setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                  }
+                }}
+                aria-invalid={Boolean(fieldErrors.password)}
+                aria-describedby={fieldErrors.password ? "admin-password-error" : undefined}
                 placeholder="••••••••••••••••"
-                className="w-full bg-slate-800/70 border border-slate-700 rounded-xl pl-10 pr-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500"
+                className={`w-full bg-slate-800/70 border rounded-xl pl-10 pr-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 ${
+                  fieldErrors.password
+                    ? "border-rose-500 focus:ring-rose-500/40"
+                    : "border-slate-700 focus:ring-rose-500/40 focus:border-rose-500"
+                }`}
                 style={{
                   transition: "border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out)",
                 }}
               />
             </div>
+            <InlineFieldError id="admin-password-error" message={fieldErrors.password} theme="dark" />
           </div>
 
           <button

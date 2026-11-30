@@ -926,15 +926,45 @@ export default function OwnerDashboardPage() {
 
                   {/* Recent Bookings */}
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                    <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+                    <div className="p-4 border-b border-slate-100 flex items-center justify-between gap-2">
                       <h3 className="text-sm font-bold text-slate-900">Recent Booking Requests</h3>
-                      <button
-                        onClick={() => setActiveTab("bookings")}
-                        style={{ WebkitTapHighlightColor: "transparent" }}
-                        className="btn-press text-xs font-bold text-indigo-600 hover:underline"
-                      >
-                        View All
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rows = [
+                              ["Reference", "Tenant", "Phone", "Property", "Room", "Status", "CheckIn"],
+                              ...bookings.map((b) => [
+                                b.bookingReference || b.id,
+                                b.tenantUser?.name || "Tenant",
+                                b.tenantUser?.phone || "",
+                                b.property?.name || "",
+                                b.room?.roomNumber || "",
+                                b.status || "",
+                                b.checkInDate ? new Date(b.checkInDate).toISOString().slice(0, 10) : "",
+                              ]),
+                            ];
+                            const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+                            const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `staysphere-owner-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="btn-press px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+                        >
+                          Export CSV
+                        </button>
+                        <button
+                          onClick={() => setActiveTab("bookings")}
+                          style={{ WebkitTapHighlightColor: "transparent" }}
+                          className="btn-press text-xs font-bold text-indigo-600 hover:underline"
+                        >
+                          View All
+                        </button>
+                      </div>
                     </div>
                     {bookings.length === 0 ? (
                       <div className="p-8 text-center text-xs text-slate-400">No booking requests yet.</div>
@@ -961,13 +991,27 @@ export default function OwnerDashboardPage() {
                                 {b.status}
                               </span>
                               {b.status === "AWAITING_PAYMENT" && (
-                                <button
-                                  onClick={() => handleBookingAction(b.id, "CONFIRMED")}
-                                  style={{ WebkitTapHighlightColor: "transparent" }}
-                                  className="btn-press px-2 py-1 rounded bg-indigo-600 text-white font-bold text-[10px]"
-                                >
-                                  Approve
-                                </button>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => handleBookingAction(b.id, "CONFIRMED")}
+                                    style={{ WebkitTapHighlightColor: "transparent" }}
+                                    className="btn-press px-2 py-1 rounded bg-indigo-600 text-white font-bold text-[10px]"
+                                  >
+                                    Approve
+                                  </button>
+                                  {b.tenantUser?.phone && (
+                                    <a
+                                      href={`https://wa.me/${String(b.tenantUser.phone).replace(/\D/g, "").replace(/^(\d{10})$/, "91$1")}?text=${encodeURIComponent(
+                                        `Hi ${b.tenantUser?.name || "there"}, your StaySphere booking for ${b.property?.name || "PG"} (Room ${b.room?.roomNumber || "-"}) is awaiting advance payment. Please complete it on your StaySphere dashboard.`
+                                      )}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-bold text-[10px]"
+                                    >
+                                      WhatsApp Nudge
+                                    </a>
+                                  )}
+                                </div>
                               )}
                               {b.status === "CONFIRMED" && (
                                 <div className="flex items-center gap-1.5 flex-wrap">

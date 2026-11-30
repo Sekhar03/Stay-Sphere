@@ -35,6 +35,28 @@ export const rentReminderQueue = redisConnection
   : null;
 
 /**
+ * Calculate pro-rated rent when a tenant checks in mid-month during the
+ * target billing month; returns full monthlyRent for prior-month residents.
+ */
+export function calculateProRatedRent(
+  monthlyRent: number,
+  checkInDate: Date | null | undefined,
+  billingMonth: Date
+): number {
+  if (!checkInDate) return monthlyRent;
+  const sameMonth =
+    checkInDate.getUTCFullYear() === billingMonth.getUTCFullYear() &&
+    checkInDate.getUTCMonth() === billingMonth.getUTCMonth();
+  if (!sameMonth || checkInDate.getUTCDate() <= 1) return monthlyRent;
+
+  const daysInMonth = new Date(
+    Date.UTC(billingMonth.getUTCFullYear(), billingMonth.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  const remainingDays = Math.max(1, daysInMonth - checkInDate.getUTCDate() + 1);
+  return Math.round((monthlyRent / daysInMonth) * remainingDays);
+}
+
+/**
  * Idempotently generate monthly RentSchedule invoices for all active tenant
  * allocations for the current billing month (1st of month -> due on 5th).
  */
@@ -59,8 +81,9 @@ export async function generateMonthlyRentInvoices(referenceDate = new Date()): P
 
   let created = 0;
   for (const alloc of activeAllocations) {
-    const monthlyRent = Number(alloc.bed?.room?.monthlyRent || 0);
-    if (!monthlyRent || monthlyRent <= 0) continue;
+    const baseRent = Number(alloc.bed?.room?.monthlyRent || 0);
+    if (!baseRent || baseRent <= 0) continue;
+    const monthlyRent = calculateProRatedRent(baseRent, alloc.checkInDate, billingMonth);
 
     const existing = await prisma.rentSchedule.findUnique({
       where: {

@@ -43,6 +43,32 @@ export async function GET() {
     }
 
     const isNoticeActive = currentBed.status === "NOTICE" || Boolean(allocation?.checkOutDate);
+    const isCheckedOut = allocation ? !allocation.isActive : false;
+
+    const settlementTimeline = isNoticeActive
+      ? [
+          {
+            step: "Notice Submitted",
+            done: true,
+            date: allocation?.updatedAt || null,
+          },
+          {
+            step: "Room Inspected",
+            done: isCheckedOut,
+            date: null,
+          },
+          {
+            step: "Electricity & Deductions Settled",
+            done: isCheckedOut,
+            date: null,
+          },
+          {
+            step: "Deposit Refunded",
+            done: isCheckedOut,
+            date: allocation?.checkOutDate || null,
+          },
+        ]
+      : [];
 
     return NextResponse.json({
       activeNotice: isNoticeActive,
@@ -50,6 +76,7 @@ export async function GET() {
       allocation,
       noticePeriodDays: currentBed.room?.property?.noticePeriodDays || 30,
       checkOutDate: allocation?.checkOutDate || null,
+      settlementTimeline,
     });
   } catch (error) {
     console.error("Fetch notice status error:", error);

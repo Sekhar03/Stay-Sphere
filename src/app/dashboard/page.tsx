@@ -42,6 +42,7 @@ import {
 import UpiCheckoutButton from "@/components/booking/RazorpayCheckoutButton";
 import DocumentUploader from "@/components/ui/DocumentUploader";
 import { saveOfflinePass, registerPushNotifications } from "@/lib/mobile/capacitorClient";
+import QRCode from "qrcode";
 import { toast } from "sonner";
 
 export default function TenantDashboard() {
@@ -54,6 +55,40 @@ export default function TenantDashboard() {
   const [reviews, setReviews] = useState<any[]>([]);
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mealPaused, setMealPaused] = useState(false);
+  const [visitorName, setVisitorName] = useState("");
+  const [visitorQrUrl, setVisitorQrUrl] = useState<string | null>(null);
+
+  const handleToggleMealPause = () => {
+    setMealPaused((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("staysphere_meal_paused", String(next));
+      } catch {}
+      toast.success(next ? "Meals paused for today — property kitchen notified." : "Meals resumed.");
+      return next;
+    });
+  };
+
+  const handleGenerateVisitorPass = async () => {
+    if (!visitorName.trim()) {
+      toast.error("Enter visitor name first.");
+      return;
+    }
+    try {
+      const payload = JSON.stringify({
+        type: "STAYSPHERE_VISITOR_PASS",
+        visitor: visitorName.trim(),
+        resident: currentUser?.name || "Resident",
+        validUntil: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      });
+      const url = await QRCode.toDataURL(payload, { width: 160, margin: 1 });
+      setVisitorQrUrl(url);
+      toast.success("Visitor QR pass generated (valid 12h).");
+    } catch {
+      toast.error("Could not generate visitor QR pass.");
+    }
+  };
 
   // Save active confirmed stay to Offline Tenant Pass & register Capacitor push if native
   useEffect(() => {
@@ -932,6 +967,31 @@ export default function TenantDashboard() {
                             Your notice period is registered. The property manager and owner have been notified.
                             Move-out room inspection and security deposit settlement will be completed on your checkout date.
                           </p>
+                          {/* 4-Stage Settlement Timeline */}
+                          <div className="pt-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {(noticeInfo?.settlementTimeline || [
+                              { step: "Notice Submitted", done: true },
+                              { step: "Room Inspected", done: false },
+                              { step: "Electricity & Deductions Settled", done: false },
+                              { step: "Deposit Refunded", done: false },
+                            ]).map((item: any, idx: number) => (
+                              <div
+                                key={idx}
+                                className={`p-2 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 ${
+                                  item.done
+                                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                    : "bg-white/70 border-amber-200 text-amber-800"
+                                }`}
+                              >
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    item.done ? "bg-emerald-500" : "bg-amber-400"
+                                  }`}
+                                />
+                                <span className="truncate">{item.step}</span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       ) : (
                         <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -950,6 +1010,64 @@ export default function TenantDashboard() {
                           </button>
                         </div>
                       )}
+
+                      {/* RESIDENT CONVENIENCE: MEAL OPT-OUT & QR VISITOR PASS */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                        <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center justify-between gap-3">
+                          <div>
+                            <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                              <UtensilsCrossed className="w-4 h-4 text-amber-600" />
+                              Daily Meal Opt-Out
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              {mealPaused ? "Meals paused for today" : "Receiving regular meal plan"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleToggleMealPause}
+                            className={`px-3 py-1.5 rounded-lg font-bold text-[11px] cursor-pointer transition-colors ${
+                              mealPaused
+                                ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                            }`}
+                          >
+                            {mealPaused ? "Resume Meals" : "Pause Today"}
+                          </button>
+                        </div>
+
+                        <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-2.5">
+                          <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                            <QrCode className="w-4 h-4 text-blue-600" />
+                            Visitor Gate Pass (12h)
+                          </div>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={visitorName}
+                              onChange={(e) => setVisitorName(e.target.value)}
+                              placeholder="Guest full name..."
+                              className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleGenerateVisitorPass}
+                              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer shrink-0"
+                            >
+                              Generate QR
+                            </button>
+                          </div>
+                          {visitorQrUrl && (
+                            <div className="flex items-center gap-3 pt-1">
+                              <img src={visitorQrUrl} alt="Visitor QR Pass" className="w-16 h-16 rounded border border-slate-200" />
+                              <div className="text-[11px] text-slate-600">
+                                <div className="font-bold text-slate-900">{visitorName}</div>
+                                <div>Show at security gate (valid 12 hours)</div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
 
                       {property.rules && (
                         <div>

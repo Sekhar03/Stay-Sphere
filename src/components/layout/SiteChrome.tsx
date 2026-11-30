@@ -4,6 +4,7 @@ import React from "react";
 import { usePathname } from "next/navigation";
 import Navbar from "./Navbar";
 import Footer from "./Footer";
+import GlobalUIStateMonitor from "./GlobalUIStateMonitor";
 
 /**
  * The public marketing chrome (navbar + footer) should not wrap application
@@ -29,12 +30,16 @@ export default function SiteChrome({ children }: { children: React.ReactNode }) 
 
   if (isPortal) {
     return (
-      <main className="flex min-h-screen flex-1 flex-col bg-[#070b14]">{children}</main>
+      <main className="flex min-h-screen flex-1 flex-col bg-[#070b14]">
+        <GlobalUIStateMonitor />
+        {children}
+      </main>
     );
   }
 
   return (
     <>
+      <GlobalUIStateMonitor />
       <Navbar />
       <main className="flex-1">{children}</main>
       <Footer />

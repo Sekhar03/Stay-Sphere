@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   MapPin,
   Compass,
@@ -31,11 +32,21 @@ import {
   LayoutGrid,
   Map as MapIcon,
   Loader2,
+  Navigation,
 } from "lucide-react";
 import ScheduleVisitModal from "@/components/booking/ScheduleVisitModal";
 import SafeImage from "@/components/ui/SafeImage";
 import CustomSelect from "@/components/ui/CustomSelect";
 import PGMap from "@/components/maps/PGMap";
+import { POPULAR_LANDMARKS, estimateCommute } from "@/lib/maps/landmarks";
+import { useNetworkStatus, useSlowLoading } from "@/hooks/useNetworkStatus";
+import {
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  OfflineState,
+  ZeroSearchResults,
+} from "@/components/ui/states";
 
 function titleCase(str?: string) {
   if (!str) return "";
@@ -132,10 +143,22 @@ function mapProperty(p: any): PGPropertySummary {
 }
 
 export default function HomePage() {
+  const router = useRouter();
   const [properties, setProperties] = useState<PGPropertySummary[]>([]);
   // `loading` is true only when we have NO cached data for the current filters.
   // When we have stale cache we keep showing it while re-fetching silently.
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const { isOnline } = useNetworkStatus();
+  const slowLoad = useSlowLoading(loading, {
+    thresholdMs: 2500,
+    stages: [
+      "Connecting to StaySphere listings…",
+      "Fetching verified PG & coliving properties…",
+      "Still working — slower network detected…",
+      "Almost ready — preparing property cards…",
+    ],
+  });
   const [city, setCity] = useState("");
   // Raw locality text (what the user is typing)
   const [localityInput, setLocalityInput] = useState("");
@@ -163,6 +186,8 @@ export default function HomePage() {
   // View mode: Grid vs Split List + Map
   const [viewMode, setViewMode] = useState<"grid" | "split">("grid");
   const [focusedMapProperty, setFocusedMapProperty] = useState<PGPropertySummary | null>(null);
+  const [landmarkId, setLandmarkId] = useState("");
+  const selectedLandmark = POPULAR_LANDMARKS.find((l) => l.id === landmarkId) || null;
 
   // Load shortlist from localStorage
   useEffect(() => {
@@ -308,35 +333,42 @@ export default function HomePage() {
     abortControllerRef.current = controller;
 
     try {
+      setFetchError(null);
       const res = await fetch(`/api/properties?${params.toString()}`, {
         signal: controller.signal,
         next: { revalidate: 60 },
       } as RequestInit);
-      if (res.ok) {
-        const data = await res.json();
-        const mapped = (data.properties || []).map(mapProperty);
-        const total = data.pagination?.total ?? mapped.length;
-        const tPages = data.pagination?.totalPages ?? 1;
-
-        if (targetPage === 1) {
-          cacheRef.current.set(cacheKey, { items: mapped, total, totalPages: tPages });
-          setProperties(mapped);
-          if (mapped.length > 0 && !focusedMapProperty) {
-            setFocusedMapProperty(mapped[0]);
-          }
-        } else {
-          setProperties((prev) => {
-            const seen = new Set(prev.map((item) => item.id));
-            return [...prev, ...mapped.filter((item: PGPropertySummary) => !seen.has(item.id))];
-          });
-        }
-        setTotalResults(total);
-        setTotalPages(tPages);
-        setPage(targetPage);
+      if (!res.ok) {
+        throw new Error(`Unable to load listings (HTTP ${res.status}). Please retry in a moment.`);
       }
+      const data = await res.json();
+      const mapped = (data.properties || []).map(mapProperty);
+      const total = data.pagination?.total ?? mapped.length;
+      const tPages = data.pagination?.totalPages ?? 1;
+
+      if (targetPage === 1) {
+        cacheRef.current.set(cacheKey, { items: mapped, total, totalPages: tPages });
+        setProperties(mapped);
+        if (mapped.length > 0 && !focusedMapProperty) {
+          setFocusedMapProperty(mapped[0]);
+        }
+      } else {
+        setProperties((prev) => {
+          const seen = new Set(prev.map((item) => item.id));
+          return [...prev, ...mapped.filter((item: PGPropertySummary) => !seen.has(item.id))];
+        });
+      }
+      setTotalResults(total);
+      setTotalPages(tPages);
+      setPage(targetPage);
     } catch (err: any) {
       if (err.name !== "AbortError") {
         console.error("Failed to fetch properties:", err);
+        setFetchError(
+          !navigator.onLine
+            ? "You appear to be offline. Reconnect to load fresh listings."
+            : err?.message || "We couldn't reach the listings service. Please try again."
+        );
       }
     } finally {
       if (!abortControllerRef.current?.signal.aborted) {
@@ -364,88 +396,140 @@ export default function HomePage() {
     setSortBy("createdAt");
     setHasTourOnly(false);
     setShortlistOnly(false);
+    setLandmarkId("");
   };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
-      {/* Hero section */}
-      <section className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
-          <div className="max-w-3xl space-y-3">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              Verified accommodations {city ? `in ${city}` : "across all locations"}
-            </div>
+      {/* ═══════════════════════════════════════════════════════════
+          HERO — Booking.com-inspired layout
+          Dark slate hero · left copy · right poster (sm+)
+          Category tab strip at hero bottom
+          Search bar overlaps hero/body seam
+          ═══════════════════════════════════════════════════════════ */}
+      <section className="relative bg-[#0f172a] text-white pb-16 sm:pb-24">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-10">
 
-            <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900 leading-tight">
-              Coliving spaces, PGs &amp; Rented Rooms
-            </h1>
+          {/* ── 2-column split ───────────────────────────────────── */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
 
-            <p className="text-sm text-slate-600 max-w-xl leading-relaxed">
-              Explore room layouts, verified owner amenities, meal plans &amp; rent terms, or schedule a free in-person visit with direct property managers.
-            </p>
-          </div>
-
-          {/* Search bar */}
-          <div className="mt-8 bg-white rounded-2xl p-5 border border-black/[0.06] shadow-sm space-y-4">
-            {/* Stay Type Category Selector */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-black/[0.05]">
-              <div className="hidden sm:flex flex-wrap items-center p-1 bg-black/[0.04] rounded-full gap-1 border border-black/[0.04]">
-                {[
-                  { value: "", label: "All Spaces" },
-                  { value: "PG", label: "PG Hostels" },
-                  { value: "RENTED_ROOM", label: "Private Rented Rooms" },
-                  { value: "FLAT", label: "Flats & Apartments" },
-                  { value: "HOSTEL", label: "Student Hostels" },
-                ].map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setPropertyType(opt.value)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all duration-150 cursor-pointer btn-press ${
-                      propertyType === opt.value
-                        ? "bg-white text-slate-900 shadow-sm shadow-black/10 font-semibold"
-                        : "text-slate-600 hover:text-slate-900 hover:bg-black/[0.03]"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+            {/* LEFT — headline + CTA */}
+            <div className="lg:col-span-7 space-y-3 sm:space-y-4">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-slate-200 text-[11px] sm:text-xs font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                <span>Zero brokerage · Verified stays {city ? `in ${city}` : "across India"}</span>
               </div>
 
-              {/* Mobile / Compact Dropdown Selector */}
-              <div className="sm:hidden w-full flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">Space Type:</span>
-                <div className="flex-1">
-                  <CustomSelect
-                    value={propertyType}
-                    onChange={setPropertyType}
-                    placeholder="All Spaces"
-                    options={[
-                      { value: "", label: "All Spaces" },
-                      { value: "PG", label: "PG Hostels" },
-                      { value: "RENTED_ROOM", label: "Private Rented Rooms" },
-                      { value: "FLAT", label: "Flats & Apartments" },
-                      { value: "HOSTEL", label: "Student Hostels" },
-                    ]}
-                  />
+              <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.15]">
+                Find your ideal PG &amp; co-living stay
+              </h1>
+
+              <p className="text-xs sm:text-sm text-slate-300 max-w-xl leading-relaxed">
+                Verified rooms · meal plans · transparent rent · 360° virtual tours
+              </p>
+
+              <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => document.getElementById("listings-section")?.scrollIntoView({ behavior: "smooth" })}
+                  className="inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 rounded-xl bg-[#0071e3] hover:bg-[#0077ed] text-white text-xs sm:text-sm font-semibold shadow-lg shadow-blue-950/50 transition-colors cursor-pointer"
+                >
+                  Explore Verified Stays <ArrowRight className="w-4 h-4" />
+                </button>
+                <Link
+                  href="/register"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-3 rounded-xl border border-white/20 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-xs sm:text-sm font-medium transition-colors"
+                >
+                  List your property
+                </Link>
+              </div>
+            </div>
+
+            {/* RIGHT — editorial poster (hidden on mobile) */}
+            <div className="hidden sm:flex lg:col-span-5 justify-center lg:justify-end">
+              <div className="relative w-full max-w-md rounded-2xl overflow-hidden border border-white/10 bg-[#0f172a] shadow-2xl shadow-black/50">
+                <img
+                  src="/images/hero-poster.jpg"
+                  alt="StaySphere Move-In Ready Verified PG Rooms"
+                  className="w-full h-52 sm:h-64 object-cover"
+                />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0f172a]/85 via-transparent to-transparent" />
+                <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0f172a]/85 backdrop-blur-md border border-white/15 text-[10px] sm:text-[11px] font-semibold text-white">
+                    <Shield className="w-3.5 h-3.5 text-emerald-400" /> KYC Verified Owners
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0071e3]/90 text-[10px] sm:text-[11px] font-semibold text-white">
+                    <Compass className="w-3.5 h-3.5" /> 360° Tours
+                  </span>
                 </div>
               </div>
             </div>
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              {/* City */}
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  City
-                </label>
+          {/* ── Category tab strip (Booking.com style) ───────────── */}
+          <div className="mt-6 sm:mt-8 flex items-end">
+            {(
+              [
+                { value: "",            label: "All",     Icon: LayoutGrid },
+                { value: "PG",          label: "PGs",     Icon: Building   },
+                { value: "RENTED_ROOM", label: "Rooms",   Icon: BedDouble  },
+                { value: "FLAT",        label: "Flats",   Icon: Layers     },
+                { value: "HOSTEL",      label: "Hostels", Icon: Users      },
+              ] as { value: string; label: string; Icon: React.ElementType }[]
+            ).map(({ value, label, Icon }) => {
+              const active = propertyType === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setPropertyType(value)}
+                  className={[
+                    "relative flex items-center gap-1.5 px-3 sm:px-5 py-2 sm:py-2.5 rounded-t-xl text-xs sm:text-sm font-medium transition-all whitespace-nowrap cursor-pointer",
+                    active
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "bg-white/[0.07] text-slate-300 hover:text-white hover:bg-white/[0.12]",
+                  ].join(" ")}
+                >
+                  <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* ═══════════════════════════════════════════════════════════
+          SEARCH BAR — flush with active tab, overlaps hero/body seam
+          ═══════════════════════════════════════════════════════════ */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-20">
+        <div className="bg-white rounded-b-2xl rounded-tr-2xl p-3 border border-slate-200/90 shadow-xl shadow-slate-900/10">
+
+          {/* Primary filter row */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+
+            {/* Locality — primary wide input */}
+            <div className="relative flex-1 min-w-0">
+              <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={localityInput}
+                onChange={(e) => setLocalityInput(e.target.value)}
+                placeholder="Where are you moving? (locality, landmark…)"
+                className="w-full h-10 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl pl-9 pr-3 text-xs text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </div>
+
+            {/* Filter dropdowns */}
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
+              <div className="sm:w-32">
                 <CustomSelect
                   value={city}
                   onChange={setCity}
-                  placeholder="All Locations"
+                  placeholder="City"
                   icon={<Building className="w-3.5 h-3.5" />}
                   options={[
-                    { value: "", label: "All Locations" },
+                    { value: "", label: "All cities" },
                     { value: "Bangalore", label: "Bangalore" },
                     { value: "Bhubaneswar", label: "Bhubaneswar" },
                     { value: "Delhi", label: "Delhi / NCR" },
@@ -456,35 +540,14 @@ export default function HomePage() {
                 />
               </div>
 
-              {/* Locality */}
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Locality / Area
-                </label>
-                <div className="relative">
-                  <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={localityInput}
-                    onChange={(e) => setLocalityInput(e.target.value)}
-                    placeholder="e.g. Koramangala, Patia..."
-                    className="w-full bg-slate-50/70 hover:bg-slate-100/80 border border-slate-200/80 rounded-xl pl-9 pr-3 py-2.5 text-xs text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  />
-                </div>
-              </div>
-
-              {/* Occupancy */}
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Occupancy
-                </label>
+              <div className="sm:w-32">
                 <CustomSelect
                   value={gender}
                   onChange={setGender}
-                  placeholder="All occupancy"
+                  placeholder="Occupancy"
                   icon={<Users className="w-3.5 h-3.5" />}
                   options={[
-                    { value: "", label: "All occupancy" },
+                    { value: "", label: "Any occupancy" },
                     { value: "BOYS", label: "Male / Boys" },
                     { value: "GIRLS", label: "Female / Girls" },
                     { value: "COED", label: "Coed / Unisex" },
@@ -492,81 +555,112 @@ export default function HomePage() {
                 />
               </div>
 
-              {/* Room Sharing */}
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Sharing type
-                </label>
+              <div className="sm:w-32">
                 <CustomSelect
                   value={sharing}
                   onChange={setSharing}
-                  placeholder="Any sharing"
+                  placeholder="Sharing"
                   options={[
                     { value: "", label: "Any sharing" },
-                    { value: "SINGLE", label: "Private (Single)" },
-                    { value: "DOUBLE", label: "2 Sharing (Double)" },
-                    { value: "TRIPLE", label: "3 Sharing (Triple)" },
+                    { value: "SINGLE", label: "Single" },
+                    { value: "DOUBLE", label: "Double" },
+                    { value: "TRIPLE", label: "Triple" },
                     { value: "FOUR_PLUS", label: "4+ Sharing" },
                   ]}
                 />
               </div>
 
-              {/* Monthly budget */}
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Max budget
-                </label>
+              <div className="sm:w-32">
                 <CustomSelect
                   value={maxPrice}
                   onChange={setMaxPrice}
-                  placeholder="Any budget"
+                  placeholder="Budget"
                   options={[
                     { value: "", label: "Any budget" },
-                    { value: "8000", label: "Up to ₹8,000 / mo" },
-                    { value: "12000", label: "Up to ₹12,000 / mo" },
-                    { value: "16000", label: "Up to ₹16,000 / mo" },
-                    { value: "25000", label: "Up to ₹25,000 / mo" },
+                    { value: "8000", label: "Up to ₹8k" },
+                    { value: "12000", label: "Up to ₹12k" },
+                    { value: "16000", label: "Up to ₹16k" },
+                    { value: "25000", label: "Up to ₹25k" },
                   ]}
                 />
               </div>
 
-              {/* Sort by */}
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Sort by
-                </label>
+              {/* Search button */}
+              <button
+                type="button"
+                onClick={() => document.getElementById("listings-section")?.scrollIntoView({ behavior: "smooth" })}
+                className="col-span-2 sm:col-span-1 h-10 px-5 rounded-xl bg-[#0071e3] hover:bg-[#0077ed] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Search
+              </button>
+            </div>
+          </div>
+
+          {/* Secondary options row */}
+          <div className="mt-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-0.5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={food === "true"}
+                  onChange={(e) => setFood(e.target.checked ? "true" : "")}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-[#0071e3] focus:ring-[#0071e3]"
+                />
+                <span className="font-medium">Food included</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={hasTourOnly}
+                  onChange={(e) => setHasTourOnly(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-[#0071e3] focus:ring-[#0071e3]"
+                />
+                <span className="font-medium">360° Virtual Tour</span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="w-44">
+                <CustomSelect
+                  value={landmarkId}
+                  onChange={setLandmarkId}
+                  placeholder="Near landmark"
+                  icon={<Navigation className="w-3.5 h-3.5" />}
+                  options={[
+                    { value: "", label: "Any landmark" },
+                    ...POPULAR_LANDMARKS.map((l) => ({ value: l.id, label: l.label })),
+                  ]}
+                />
+              </div>
+              <div className="w-40">
                 <CustomSelect
                   value={sortBy}
                   onChange={setSortBy}
                   placeholder="Recommended"
                   options={[
                     { value: "createdAt", label: "Recommended" },
-                    { value: "priceAsc", label: "Price: Low to High" },
-                    { value: "priceDesc", label: "Price: High to Low" },
+                    { value: "priceAsc", label: "Price: Low → High" },
+                    { value: "priceDesc", label: "Price: High → Low" },
                   ]}
                 />
               </div>
-            </div>
-
-            {(localityInput || gender || maxPrice || sharing || food || hasTourOnly || sortBy !== "createdAt") && (
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                <span className="text-slate-500">Filtered results</span>
+              {(localityInput || gender || maxPrice || sharing || food || hasTourOnly || landmarkId || sortBy !== "createdAt" || propertyType) && (
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  className="flex items-center gap-1 text-slate-500 hover:text-slate-800 text-xs font-medium cursor-pointer"
+                  className="flex items-center gap-1 text-slate-500 hover:text-slate-900 text-xs font-medium cursor-pointer py-1 whitespace-nowrap"
                 >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Reset all filters</span>
+                  <RotateCcw className="w-3 h-3" /> Reset
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
-      </section>
+      </div>
 
       {/* Property listings */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+
+      <section id="listings-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {/* Results header: title + view controls */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
@@ -642,64 +736,75 @@ export default function HomePage() {
         )}
 
         {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {[1, 2, 3, 4, 5, 6].map((n) => (
-              /* Skeleton card – matches real card structure so there's no layout shift */
-              <div
-                key={n}
-                className="rounded-xl bg-white border border-slate-200 overflow-hidden flex flex-col animate-pulse"
-              >
-                {/* Image placeholder */}
-                <div className="h-52 bg-slate-100 w-full" />
-                {/* Content placeholder */}
-                <div className="p-4 flex-1 flex flex-col space-y-3">
-                  <div className="flex justify-between items-center">
-                    <div className="h-3 bg-slate-100 rounded w-1/3" />
-                    <div className="h-3 bg-slate-100 rounded w-10" />
-                  </div>
-                  <div className="h-4 bg-slate-100 rounded w-2/3" />
-                  <div className="h-3 bg-slate-100 rounded w-full" />
-                  {/* Amenity chips */}
-                  <div className="flex gap-1 pt-1">
-                    <div className="h-5 bg-emerald-50 border border-emerald-100 rounded-md w-16" />
-                    <div className="h-5 bg-emerald-50 border border-emerald-100 rounded-md w-14" />
-                    <div className="h-5 bg-emerald-50 border border-emerald-100 rounded-md w-20" />
-                  </div>
-                  {/* Room config */}
-                  <div className="h-14 bg-indigo-50 rounded-lg border border-indigo-100" />
-                  {/* Footer */}
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                    <div className="space-y-1">
-                      <div className="h-2.5 bg-slate-100 rounded w-10" />
-                      <div className="h-5 bg-slate-100 rounded w-20" />
-                    </div>
-                    <div className="flex gap-1.5">
-                      <div className="h-7 bg-slate-100 rounded-full w-16" />
-                      <div className="h-7 bg-slate-200 rounded-full w-20" />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : properties.length === 0 || (shortlistOnly && shortlistIds.length === 0) ? (
-          <div className="text-center py-16 bg-white rounded-xl border border-dashed border-slate-300">
-            <Compass className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-            <h3 className="text-sm font-semibold text-slate-800">
-              {shortlistOnly ? "No shortlisted properties" : "No matching properties"}
-            </h3>
-            <p className="text-xs text-slate-500 max-w-sm mx-auto mt-1">
-              {shortlistOnly
-                ? "Heart a property card to add it to your shortlist."
-                : "Try adjusting your city, locality, sharing type, or price filter to view more listings."}
-            </p>
-            <button
-              onClick={shortlistOnly ? () => setShortlistOnly(false) : handleResetFilters}
-              className="mt-4 px-3 py-1.5 bg-blue-600 text-white rounded-md text-xs font-medium hover:bg-blue-700 cursor-pointer"
-            >
-              {shortlistOnly ? "Show all results" : "Reset filters"}
-            </button>
-          </div>
+          <LoadingState
+            variant="cards"
+            count={6}
+            statusText={slowLoad.stageLabel}
+            isSlow={slowLoad.isSlow}
+            elapsedMs={slowLoad.elapsedMs}
+            progressPercent={slowLoad.progressPercent}
+            onRetry={() => fetchProperties(1)}
+            onCancel={() => {
+              abortControllerRef.current?.abort();
+              setLoading(false);
+            }}
+          />
+        ) : !isOnline && properties.length === 0 ? (
+          <OfflineState
+            title="You're offline and no cached listings match"
+            description="Your connection dropped before these listings could be loaded. Reconnect to fetch live availability, or clear filters to view any cached properties."
+            onRetry={() => fetchProperties(1)}
+          />
+        ) : fetchError && properties.length === 0 ? (
+          <ErrorState
+            title="Couldn't load properties"
+            cause={fetchError}
+            onRetry={() => fetchProperties(1)}
+            secondaryAction={{
+              label: "Reset filters",
+              onClick: handleResetFilters,
+            }}
+          />
+        ) : shortlistOnly && shortlistIds.length === 0 ? (
+          <EmptyState
+            icon={Heart}
+            title="Your shortlist is empty"
+            description="Save your favorite PGs and coliving spaces to compare rent, food plans, and commute times side-by-side."
+            tips={[
+              "Tap the heart icon on any property card to save it here.",
+              "Select up to 3 shortlisted properties to compare them side-by-side.",
+            ]}
+            action={{
+              label: "Browse all properties",
+              onClick: () => setShortlistOnly(false),
+            }}
+          />
+        ) : properties.length === 0 ? (
+          <ZeroSearchResults
+            querySummary={
+              [
+                city && `City: ${city}`,
+                locality && `Locality: ${locality}`,
+                propertyType && `Type: ${titleCase(propertyType)}`,
+                gender && `For: ${titleCase(gender)}`,
+                maxPrice && `Max ₹${Number(maxPrice).toLocaleString("en-IN")}`,
+                sharing && `Sharing: ${titleCase(sharing)}`,
+                hasTourOnly && "360° Tour",
+              ]
+                .filter(Boolean)
+                .join(" · ") || undefined
+            }
+            title="No matching properties found"
+            description="No listings matched all of your selected criteria. Try one of these quick alternatives or reset your filters:"
+            suggestions={[
+              ...(locality ? [{ label: `Clear "${locality}"`, onSelect: () => { setLocalityInput(""); setLocality(""); } }] : []),
+              ...(maxPrice ? [{ label: "Remove price cap", onSelect: () => setMaxPrice("") }] : []),
+              { label: "Explore Patia", onSelect: () => { handleResetFilters(); setLocalityInput("Patia"); setLocality("Patia"); } },
+              { label: "Near KIIT", onSelect: () => { handleResetFilters(); setLocalityInput("KIIT"); setLocality("KIIT"); } },
+              { label: "Near Infocity", onSelect: () => { handleResetFilters(); setLocalityInput("Infocity"); setLocality("Infocity"); } },
+            ]}
+            onResetFilters={handleResetFilters}
+          />
         ) : (
           <>
             {/* Split: scrollable list (left) + sticky map (right / top on mobile) */}
@@ -713,11 +818,22 @@ export default function HomePage() {
                   {(shortlistOnly ? properties.filter((p) => shortlistIds.includes(p.id)) : properties).map((pg, index) => (
                     <div
                       key={pg.id}
-                      className={`apple-card overflow-hidden flex flex-col${viewMode === "split" ? " cursor-pointer" : ""}`}
+                      role="link"
+                      tabIndex={0}
+                      className="apple-card overflow-hidden flex flex-col cursor-pointer"
                       style={{
                         animation: `staggerIn 260ms var(--ease-out) ${Math.min(index * 35, 300)}ms both`,
                       }}
-                      onClick={viewMode === "split" ? () => setFocusedMapProperty(pg) : undefined}
+                      onClick={() => {
+                        if (viewMode === "split") setFocusedMapProperty(pg);
+                        router.push(`/properties/${pg.id}`);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          router.push(`/properties/${pg.id}`);
+                        }
+                      }}
                     >
                 {/* Photo & Badges */}
                 <div className="relative h-52 w-full bg-slate-100 overflow-hidden">
@@ -805,12 +921,28 @@ export default function HomePage() {
                       {pg.name}
                     </h3>
 
-                    {pg.tagline && (
-                      <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
-                        {pg.tagline}
-                      </p>
-                    )}
-                  </div>
+                      {pg.tagline && (
+                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                          {pg.tagline}
+                        </p>
+                      )}
+                      {selectedLandmark && pg.latitude && pg.longitude && (() => {
+                        const commute = estimateCommute(
+                          pg.latitude,
+                          pg.longitude,
+                          selectedLandmark.lat,
+                          selectedLandmark.lng
+                        );
+                        return (
+                          <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-medium">
+                            <Navigation className="w-3 h-3 text-blue-600 shrink-0" />
+                            <span>
+                              ~{commute.durationMinutes} mins · {commute.distanceKm} km from {selectedLandmark.label.split(",")[0]}
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </div>
 
                   {/* 1. Verified Facilities & Features (Amenities filled by owner) */}
                   {pg.amenities && pg.amenities.length > 0 && (
@@ -888,7 +1020,10 @@ export default function HomePage() {
                       ) && (
                         <button
                           type="button"
-                          onClick={() => setSelectedMenuProperty(pg)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMenuProperty(pg);
+                          }}
                           className="text-[10px] font-bold text-amber-800 hover:text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 px-2 py-0.5 rounded transition-colors cursor-pointer"
                         >
                           View Menu
@@ -917,13 +1052,14 @@ export default function HomePage() {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={(e) => {
+                          e.stopPropagation();
                           setSelectedVisitProperty({
                             id: pg.id,
                             name: pg.name,
                             address: `${pg.locality}, ${pg.city}`,
-                          })
-                        }
+                          });
+                        }}
                         className="btn-press py-1.5 px-3.5 bg-black/[0.04] hover:bg-black/[0.08] text-slate-700 text-xs font-medium rounded-full transition-all inline-flex items-center gap-1.5"
                         title="Schedule free physical visit"
                       >
@@ -933,6 +1069,7 @@ export default function HomePage() {
 
                       <Link
                         href={`/properties/${pg.id}`}
+                        onClick={(e) => e.stopPropagation()}
                         className="apple-btn-primary inline-flex items-center gap-1.5 py-1.5 px-4 text-xs font-medium rounded-full btn-press"
                       >
                         <span>Reserve</span>

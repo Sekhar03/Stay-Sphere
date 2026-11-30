@@ -202,7 +202,21 @@ export async function GET() {
       });
     }
 
-    return NextResponse.json({ tickets });
+    const nowMs = Date.now();
+    const enrichedTickets = tickets.map((t: any) => {
+      const cat = String(t.category || "").toUpperCase();
+      const slaHours = cat === "PLUMBING" || cat === "ELECTRICAL" ? 4 : 24;
+      const deadlineMs = new Date(t.createdAt).getTime() + slaHours * 60 * 60 * 1000;
+      const isClosed = t.status === "RESOLVED" || t.status === "CLOSED";
+      return {
+        ...t,
+        slaHours,
+        slaDeadline: new Date(deadlineMs).toISOString(),
+        slaBreached: !isClosed && nowMs > deadlineMs,
+      };
+    });
+
+    return NextResponse.json({ tickets: enrichedTickets });
   } catch (error) {
     console.error("Fetch maintenance tickets error:", error);
     return NextResponse.json({ error: "Failed to fetch tickets" }, { status: 500 });

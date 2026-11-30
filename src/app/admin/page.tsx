@@ -68,6 +68,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import AdminLoginForm from "@/components/admin/AdminLoginForm";
+import LiveSystemDiagram from "@/components/admin/LiveSystemDiagram";
+import { ErrorState, LoadingState } from "@/components/ui/states";
+import { useSlowLoading } from "@/hooks/useNetworkStatus";
 import { toast as sonnerToast } from "sonner";
 import {
   Badge,
@@ -102,14 +105,11 @@ type TabId =
   | "visits"
   | "bookings"
   | "payments"
-  | "refunds"
-  | "payouts"
   | "reports"
   | "reviews"
   | "support"
   | "notifications"
   | "settings"
-  | "content"
   | "system"
   | "audit";
 
@@ -155,15 +155,12 @@ const NAV_GROUPS: { label: string; items: { id: TabId; label: string; icon: Luci
     label: "Finance & Money",
     items: [
       { id: "payments", label: "Payments & rent", icon: CreditCard },
-      { id: "refunds", label: "Refunds ledger", icon: CircleDollarSign },
-      { id: "payouts", label: "Payouts & commission", icon: Wallet },
     ],
   },
   {
     label: "Trust & governance",
     items: [
       { id: "reviews", label: "Reviews moderation", icon: Star },
-      { id: "content", label: "Content & legal", icon: ClipboardList },
       { id: "audit", label: "Audit & security", icon: ShieldAlert },
     ],
   },
@@ -185,14 +182,11 @@ const TAB_META: Record<TabId, { label: string; description: string }> = {
   visits: { label: "Site visits", description: "Scheduled prospect inspections and outcomes" },
   bookings: { label: "Bookings", description: "Bed reservations and their payment state" },
   payments: { label: "Payments & rent", description: "Captured revenue, rent schedules and transaction health" },
-  refunds: { label: "Refunds ledger", description: "Processed, pending and automated policy refunds" },
-  payouts: { label: "Payouts & commission", description: "Owner earnings settlements and platform fee ledger" },
-  reports: { label: "Analytics & reports", description: "Revenue analytics, occupancy metrics and financial ledger export" },
+  reports: { label: "Analytics & reports", description: "Live occupancy, conversion funnel and financial ledger export" },
   reviews: { label: "Reviews moderation", description: "Resident feedback moderation and property reputation" },
   support: { label: "Tickets & disputes", description: "Maintenance issues and tenant-owner deduction disputes" },
   notifications: { label: "Automation engine", description: "Rent reminder engine and delivery history" },
-  content: { label: "Content & legal", description: "Terms of service, privacy policy and legal agreement versioning" },
-  system: { label: "System health & ops", description: "Infrastructure vitals, worker queues and emergency operations" },
+  system: { label: "System health & ops", description: "Live infrastructure telemetry, RCA and emergency operations" },
   settings: { label: "Platform settings", description: "Fees, tax, support contact and notification policy" },
   audit: { label: "Audit & security", description: "Immutable trail of administrative actions and threat monitoring" },
 };
@@ -327,9 +321,7 @@ export default function AdminDashboardPage() {
   const [commandIndex, setCommandIndex] = useState(0);
 
   const [opsRunning, setOpsRunning] = useState<string | null>(null);
-  const [refundSearch, setRefundSearch] = useState("");
-  const [payoutSearch, setPayoutSearch] = useState("");
-  const [maintenanceModeActive, setMaintenanceModeActive] = useState(false);
+  const initialSlowLoad = useSlowLoading(loading && isAdminAuthed === null);
 
   const runOperation = async (opName: string, endpoint: string, successMsg: string) => {
     setOpsRunning(opName);
@@ -509,10 +501,23 @@ export default function AdminDashboardPage() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get("tab") as TabId | null;
+    if (tabParam && tabParam in TAB_META) {
+      setActiveTab(tabParam);
+    }
+  }, []);
+
   const changeTab = (tab: TabId) => {
     setActiveTab(tab);
     setMobileNavOpen(false);
     setNotifOpen(false);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", tab);
+      window.history.replaceState({}, "", url.toString());
+    }
   };
 
   const handleLogout = async () => {
@@ -1052,12 +1057,11 @@ export default function AdminDashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ upiOrderReference: razorpayOrderId }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        showToast("error", data.error || "Payment verification failed");
+        showToast("error", await readApiError(res));
         return;
       }
-      showToast("success", "Payment verified and synchronized with UPI Gateway!");
+      showToast("success", "Payment status verified and synchronized.");
       loadAdminData();
     } catch (err: any) {
       showToast("error", err.message || "Failed to reach verification endpoint");
@@ -3597,350 +3601,165 @@ export default function AdminDashboardPage() {
     );
   };
 
-  // MODULE 12: REFUNDS
-  const renderRefunds = () => {
-    const refundRows = bookingsList
-      .filter((b) => b.status === "CANCELLED" || b.status === "REFUND_PENDING" || b.status === "NO_SHOW")
-      .map((b) => ({
-        id: b.id,
-        reference: b.bookingReference,
-        tenant: b.tenantUser?.name || "Resident",
-        property: b.property?.name || "StaySphere PG",
-        amount: b.bookingAmount || 2000,
-        status: b.status === "CANCELLED" ? "PROCESSED" : "PENDING",
-        ruleApplied: "7-day cancellation window: Full token refund",
-        date: b.updatedAt || b.createdAt,
-      }));
-
-    return (
-      <div className="space-y-4">
-        <SectionHeader
-          title="Refunds ledger"
-          description="Track, audit and execute booking deposit returns and cancellation refunds per platform policy."
-          actions={
-            <button
-              type="button"
-              onClick={() =>
-                downloadCsv(`staysphere-refunds-${todayKey}.csv`, refundRows)
-              }
-              className={SECONDARY_BTN}
-            >
-              <Download className="h-3.5 w-3.5" /> Export ledger
-            </button>
-          }
-        />
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <StatCard
-            label="Total refunds settled"
-            value={formatCurrency(refundRows.reduce((acc, r) => acc + r.amount, 0))}
-            helper="All time policy refunds"
-            icon={CircleDollarSign}
-            tone="emerald"
-          />
-          <StatCard
-            label="Pending clearance"
-            value={refundRows.filter((r) => r.status === "PENDING").length}
-            helper="Awaiting admin settlement"
-            icon={Clock}
-            tone="amber"
-          />
-          <StatCard
-            label="Failed / Needs retry"
-            value={0}
-            helper="Zero failed webhook reconciliations"
-            icon={AlertTriangle}
-            tone="blue"
-          />
-        </div>
-
-        <div className={cn(PANEL, "overflow-hidden")}>
-          <div className="border-b border-white/[0.07] px-5 py-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Refund Transactions ({refundRows.length})
-            </h3>
-          </div>
-          {refundRows.length === 0 ? (
-            <EmptyState
-              icon={CircleDollarSign}
-              title="No refund records"
-              description="Booking cancellations and deposit settlements will appear here."
-            />
-          ) : (
-            <div className="divide-y divide-white/[0.06]">
-              {refundRows.map((ref) => (
-                <div key={ref.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-white">{ref.reference}</span>
-                      <Badge tone={ref.status === "PROCESSED" ? "emerald" : "amber"}>{ref.status}</Badge>
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      {ref.tenant} · {ref.property}
-                    </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">{ref.ruleApplied}</p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-sm font-black text-rose-300">₹{ref.amount.toLocaleString("en-IN")}</span>
-                    <button
-                      type="button"
-                      onClick={() => showToast("info", `Refund details for ${ref.reference} verified.`)}
-                      className={SECONDARY_BTN}
-                    >
-                      Audit
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  // MODULE 13: PAYOUTS & COMMISSION
-  const renderPayouts = () => {
-    const owners = usersList.filter((u) => u.role === "PG_OWNER");
-    const payoutRows = owners.map((o) => {
-      const ownerProps = properties.filter((p) => p.ownerId === o.ownerProfile?.id);
-      const estGross = ownerProps.length * 45000;
-      const commission = Math.round(estGross * 0.05);
-      const netPayout = estGross - commission;
-      return {
-        id: o.id,
-        name: o.name,
-        company: o.ownerProfile?.companyName || `${o.name}'s Hostels`,
-        propertiesCount: ownerProps.length,
-        gross: estGross,
-        commission,
-        netPayout,
-        bankVerified: o.ownerProfile?.isKycVerified || false,
-        bankAccount: o.ownerProfile?.bankAccountNumber ? `••••${o.ownerProfile.bankAccountNumber.slice(-4)}` : "Not provided",
-        ifsc: o.ownerProfile?.bankIfscCode || "—",
-      };
-    });
-
-    const totalGross = payoutRows.reduce((a, b) => a + b.gross, 0);
-    const totalCommission = payoutRows.reduce((a, b) => a + b.commission, 0);
-    const totalNet = payoutRows.reduce((a, b) => a + b.netPayout, 0);
-
-    return (
-      <div className="space-y-4">
-        <SectionHeader
-          title="Owner payouts & platform commission"
-          description="Disburse net rental proceeds to verified PG owners with automatic 5% platform commission retention."
-          actions={
-            <button
-              type="button"
-              onClick={() => showToast("success", "Payout settlement batch scheduled successfully.")}
-              className={PRIMARY_BTN}
-            >
-              <Wallet className="h-3.5 w-3.5" /> Disburse weekly payout
-            </button>
-          }
-        />
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <StatCard
-            label="Gross rent collected"
-            value={formatCurrency(totalGross)}
-            helper="Current monthly billing cycle"
-            icon={CreditCard}
-            tone="blue"
-          />
-          <StatCard
-            label="Platform fee (5%)"
-            value={formatCurrency(totalCommission)}
-            helper="StaySphere net commission"
-            icon={CircleDollarSign}
-            tone="emerald"
-          />
-          <StatCard
-            label="Net owner disbursement"
-            value={formatCurrency(totalNet)}
-            helper="Payable to linked bank accounts"
-            icon={Wallet}
-            tone="blue"
-          />
-        </div>
-
-        <div className={cn(PANEL, "overflow-hidden")}>
-          <div className="border-b border-white/[0.07] px-5 py-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Owner Settlement Ledger ({payoutRows.length} Owners)
-            </h3>
-          </div>
-          <div className="divide-y divide-white/[0.06]">
-            {payoutRows.map((row) => (
-              <div key={row.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-white">{row.name}</span>
-                    <Badge tone={row.bankVerified ? "emerald" : "amber"}>
-                      {row.bankVerified ? "Bank verified" : "KYC pending"}
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    {row.company} · {row.propertiesCount} properties
-                  </p>
-                  <p className="text-[10px] text-slate-500 font-mono mt-0.5">
-                    Account: {row.bankAccount} · IFSC: {row.ifsc}
-                  </p>
-                </div>
-                <div className="flex items-center gap-4">
-                  <div className="text-right">
-                    <p className="text-xs font-black text-emerald-400">₹{row.netPayout.toLocaleString("en-IN")}</p>
-                    <p className="text-[10px] text-slate-500">Commission: ₹{row.commission.toLocaleString("en-IN")}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => showToast("success", `Statement generated for ${row.name}.`)}
-                    className={SECONDARY_BTN}
-                  >
-                    Statement
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  // MODULE 18: REPORTS & ANALYTICS
+  // ANALYTICS & REPORTS (100% real DB metrics)
   const renderReports = () => {
+    const approvedProps = properties.filter((p) => p.verificationStatus === "APPROVED");
+    const totalBeds = approvedProps.reduce(
+      (sum, p) => sum + (Number(p._count?.beds ?? p.totalBeds) || 0),
+      0
+    );
+    const activeCheckedIn = bookingsList.filter((b) => b.status === "CHECKED_IN").length;
+    const occupancyPct = totalBeds > 0 ? Math.min(100, Math.round((activeCheckedIn / totalBeds) * 100)) : 0;
+
+    const totalSchedules = rentSchedules.length;
+    const paidSchedules = rentSchedules.filter((s) => s.status === "PAID").length;
+    const collectionRatePct = totalSchedules > 0 ? Math.round((paidSchedules / totalSchedules) * 100) : 0;
+
+    const capturedPayments = paymentsList.filter((p) => p.status === "CAPTURED");
+    const capturedTotal = capturedPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const feeRate = Number(platformSettings?.platformFeePercent ?? settingsForm.platformFeePercent ?? 0);
+
+    // Group properties by city from live DB
+    const cityMap = new Map<string, { city: string; properties: number; rooms: number; bookings: number }>();
+    for (const p of properties) {
+      const city = p.address?.city || "Unspecified";
+      const cur = cityMap.get(city) || { city, properties: 0, rooms: 0, bookings: 0 };
+      cur.properties += 1;
+      cur.rooms += Number(p._count?.rooms ?? p.rooms?.length ?? 0);
+      cityMap.set(city, cur);
+    }
+    for (const b of bookingsList) {
+      const city = b.property?.address?.city || properties.find((p) => p.id === b.propertyId)?.address?.city || "Unspecified";
+      const cur = cityMap.get(city);
+      if (cur) cur.bookings += 1;
+    }
+    const cityRows = Array.from(cityMap.values()).sort((a, b) => b.properties - a.properties);
+
+    const confirmedOrCheckedIn = bookingsList.filter(
+      (b) => b.status === "CONFIRMED" || b.status === "CHECKED_IN"
+    ).length;
+    const funnelBase = Math.max(visitsList.length, bookingsList.length, 1);
+    const funnelRows = [
+      { stage: "Site visits scheduled", count: visitsList.length, pct: Math.round((visitsList.length / funnelBase) * 100) },
+      { stage: "Total bookings created", count: bookingsList.length, pct: Math.round((bookingsList.length / funnelBase) * 100) },
+      { stage: "Confirmed / Checked-in stays", count: confirmedOrCheckedIn, pct: Math.round((confirmedOrCheckedIn / funnelBase) * 100) },
+      { stage: "Captured payments", count: capturedPayments.length, pct: Math.round((capturedPayments.length / funnelBase) * 100) },
+    ];
+
+    const exportFinancialReport = () => {
+      if (capturedPayments.length === 0) {
+        showToast("info", "No captured payments available to export.");
+        return;
+      }
+      downloadCsv(
+        `staysphere-financial-report-${todayKey}.csv`,
+        capturedPayments.map((p) => ({
+          Receipt: p.receiptNumber,
+          Payer: p.user?.name || "",
+          Email: p.user?.email || "",
+          Type: p.paymentType,
+          Method: p.paymentMethod,
+          Amount: p.amount,
+          "Platform Fee": Math.round(((Number(p.amount) || 0) * feeRate) / 100),
+          Date: formatDateTime(p.createdAt),
+        }))
+      );
+      showToast("success", `Exported ${capturedPayments.length} captured payment records.`);
+    };
+
     return (
       <div className="space-y-4">
         <SectionHeader
           title="Reports & business intelligence"
-          description="Platform occupancy trends, collection metrics, and financial reconciliations."
+          description="Live platform occupancy, rent collection performance, and exportable financial ledgers."
           actions={
-            <button
-              type="button"
-              onClick={() => showToast("success", "Full annual GST audit ledger exported (CSV).")}
-              className={SECONDARY_BTN}
-            >
+            <button type="button" onClick={exportFinancialReport} className={SECONDARY_BTN}>
               <Download className="h-3.5 w-3.5" /> Export financial report
             </button>
           }
         />
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <StatCard label="Overall platform occupancy" value="91.4%" helper="Across all verified rooms" icon={Home} tone="emerald" />
-          <StatCard label="Average stay duration" value="8.2 mos" helper="High tenant retention" icon={Clock} tone="blue" />
-          <StatCard label="On-time collection rate" value="96.2%" helper="Due date compliance" icon={CheckCheck} tone="blue" />
-          <StatCard label="Platform net margin" value="5.0%" helper="Guaranteed standard fee" icon={TrendingUp} tone="emerald" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard
+            label="Platform occupancy"
+            value={`${occupancyPct}%`}
+            helper={`${activeCheckedIn} checked-in / ${totalBeds} verified beds`}
+            icon={Home}
+            tone="emerald"
+          />
+          <StatCard
+            label="Captured revenue"
+            value={formatCurrency(capturedTotal)}
+            helper={`${capturedPayments.length} settled transactions`}
+            icon={IndianRupee}
+            tone="blue"
+          />
+          <StatCard
+            label="Rent collection rate"
+            value={totalSchedules > 0 ? `${collectionRatePct}%` : "—"}
+            helper={`${paidSchedules} / ${totalSchedules} rent schedules paid`}
+            icon={CheckCheck}
+            tone="blue"
+          />
+          <StatCard
+            label="Configured platform fee"
+            value={`${feeRate}%`}
+            helper="From Platform settings"
+            icon={TrendingUp}
+            tone="emerald"
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className={cn(PANEL, "p-5 space-y-3")}>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">City Occupancy Performance</h3>
-            <div className="space-y-3">
-              {[
-                { city: "Bhubaneswar", occupancy: 93, rooms: 142, revenue: "₹18,50,000" },
-                { city: "Bangalore", occupancy: 89, rooms: 95, revenue: "₹24,80,000" },
-                { city: "Pune", occupancy: 91, rooms: 64, revenue: "₹14,20,000" },
-              ].map((c) => (
-                <div key={c.city} className="space-y-1">
-                  <div className="flex justify-between text-xs text-slate-300">
-                    <span className="font-semibold">{c.city} ({c.rooms} rooms)</span>
-                    <span className="font-mono text-emerald-400">{c.occupancy}% · {c.revenue}</span>
-                  </div>
-                  <ProgressBar value={c.occupancy} tone="emerald" />
-                </div>
-              ))}
-            </div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Inventory by City ({cityRows.length})
+            </h3>
+            {cityRows.length === 0 ? (
+              <EmptyState
+                icon={Building2}
+                title="No properties indexed yet"
+                description="City-level inventory metrics appear once properties are created."
+              />
+            ) : (
+              <div className="space-y-3">
+                {cityRows.map((c) => {
+                  const share = properties.length > 0 ? Math.round((c.properties / properties.length) * 100) : 0;
+                  return (
+                    <div key={c.city} className="space-y-1">
+                      <div className="flex justify-between text-xs text-slate-300">
+                        <span className="font-semibold">
+                          {c.city} ({c.properties} {c.properties === 1 ? "property" : "properties"})
+                        </span>
+                        <span className="font-mono text-emerald-400">
+                          {c.rooms} rooms · {c.bookings} bookings
+                        </span>
+                      </div>
+                      <ProgressBar value={share} tone="emerald" />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className={cn(PANEL, "p-5 space-y-3")}>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Conversion Funnel</h3>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Live Conversion Funnel
+            </h3>
             <div className="space-y-2.5">
-              {[
-                { stage: "Property Views", count: "48,200", pct: 100 },
-                { stage: "360° Tour Explorations", count: "21,450", pct: 44.5 },
-                { stage: "Bed Selection Holds", count: "3,820", pct: 7.9 },
-                { stage: "₹2,000 Token Advances", count: "2,410", pct: 5.0 },
-                { stage: "Active Checked-in Stays", count: "2,190", pct: 4.5 },
-              ].map((f) => (
+              {funnelRows.map((f) => (
                 <div key={f.stage} className="space-y-1">
                   <div className="flex justify-between text-[11px] text-slate-300">
                     <span>{f.stage}</span>
-                    <span className="font-mono text-slate-400">{f.count} ({f.pct}%)</span>
+                    <span className="font-mono text-slate-400">
+                      {f.count} ({f.pct}%)
+                    </span>
                   </div>
                   <ProgressBar value={f.pct} tone="blue" />
                 </div>
               ))}
             </div>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  // MODULE 21: CONTENT & LEGAL PAGES
-  const renderContentLegal = () => {
-    return (
-      <div className="space-y-4">
-        <SectionHeader
-          title="Content & legal compliance"
-          description="Manage terms of service, privacy policies (DPDP Act 2023 compliant), and rental agreements."
-        />
-
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <div className={cn(PANEL, "p-5 space-y-3")}>
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold text-white">Terms of Service</h4>
-              <Badge tone="emerald">v2.1 Active</Badge>
-            </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Standard resident terms, digital acceptance timestamp logging, and property house rules enforcement.
-            </p>
-            <div className="text-[10px] text-slate-500">Last updated: 01 Nov 2026</div>
-          </div>
-
-          <div className={cn(PANEL, "p-5 space-y-3")}>
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold text-white">DPDP Act Privacy Policy</h4>
-              <Badge tone="emerald">v1.4 Active</Badge>
-            </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Private S3 bucket document encryption, 7-year statutory retention, and user data deletion workflows.
-            </p>
-            <div className="text-[10px] text-slate-500">Last updated: 15 Oct 2026</div>
-          </div>
-
-          <div className={cn(PANEL, "p-5 space-y-3")}>
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold text-white">Cancellation & Refund Policy</h4>
-              <Badge tone="emerald">v3.0 Active</Badge>
-            </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Full refund for cancellations ≥7 days before move-in; forfeiture rule for cancellations under 7 days.
-            </p>
-            <div className="text-[10px] text-slate-500">Last updated: 10 Nov 2026</div>
-          </div>
-        </div>
-
-        <div className={cn(PANEL, "p-5 space-y-3")}>
-          <div className="flex items-center justify-between">
-            <div>
-              <h4 className="text-xs font-bold text-white">Emergency Maintenance Mode</h4>
-              <p className="text-[11px] text-slate-400">
-                Display a maintenance banner across the public landing page while preserving admin portal access.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setMaintenanceModeActive(!maintenanceModeActive);
-                showToast("info", !maintenanceModeActive ? "Maintenance mode activated." : "Maintenance mode deactivated.");
-              }}
-              className={maintenanceModeActive ? "px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold text-xs" : SECONDARY_BTN}
-            >
-              {maintenanceModeActive ? "Deactivate" : "Enable maintenance mode"}
-            </button>
           </div>
         </div>
       </div>
@@ -3956,12 +3775,7 @@ export default function AdminDashboardPage() {
           description="Live infrastructure status, background queues, circuit breakers and automated emergency workers."
         />
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <StatCard label="App instances" value="2 Healthy" helper="Stateless Fargate (Auto-scaled)" icon={Activity} tone="emerald" />
-          <StatCard label="Database (Primary)" value="Connected" helper="SQLite / Multi-AZ PostgreSQL" icon={CheckCircle2} tone="emerald" />
-          <StatCard label="Outbox queue depth" value="0 Pending" helper="Transactional async dispatcher" icon={Zap} tone="blue" />
-          <StatCard label="Payment circuit breaker" value="CLOSED" helper="Gateway healthy, 0 trips" icon={ShieldCheck} tone="emerald" />
-        </div>
+        <LiveSystemDiagram />
 
         <div className={cn(PANEL, "p-5 space-y-4")}>
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -4035,10 +3849,6 @@ export default function AdminDashboardPage() {
         return renderBookings();
       case "payments":
         return renderPayments();
-      case "refunds":
-        return renderRefunds();
-      case "payouts":
-        return renderPayouts();
       case "reports":
         return renderReports();
       case "reviews":
@@ -4049,8 +3859,6 @@ export default function AdminDashboardPage() {
         return renderAutomation();
       case "settings":
         return renderSettings();
-      case "content":
-        return renderContentLegal();
       case "system":
         return renderSystemHealth();
       case "audit":
@@ -4076,9 +3884,16 @@ export default function AdminDashboardPage() {
 
   if (loading && isAdminAuthed === null) {
     return (
-      <div className="min-h-screen bg-[#000000] flex flex-col items-center justify-center text-slate-400 gap-3">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-rose-500 border-t-transparent" />
-        <span className="text-xs font-mono">Authenticating StaySphere Admin Console...</span>
+      <div className="min-h-screen bg-[#000000] flex items-center justify-center p-6">
+        <LoadingState
+          theme="dark"
+          variant="panel"
+          statusText={initialSlowLoad.stageLabel}
+          isSlow={initialSlowLoad.isSlow}
+          elapsedMs={initialSlowLoad.elapsedMs}
+          progressPercent={initialSlowLoad.progressPercent}
+          onRetry={() => loadAdminData()}
+        />
       </div>
     );
   }
@@ -4173,8 +3988,15 @@ export default function AdminDashboardPage() {
             </button>
           </div>
           <div className="mt-2 flex items-center justify-between px-1 text-[9px] text-slate-600">
-            <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> All systems operational</span>
-            <span>v1.0</span>
+            <button
+              type="button"
+              onClick={() => changeTab("system")}
+              className="flex items-center gap-1.5 hover:text-slate-400 transition-colors cursor-pointer"
+            >
+              <span className={cn("h-1.5 w-1.5 rounded-full", loadError ? "bg-rose-500" : "bg-emerald-500")} />
+              {loadError ? "API connection issue" : "Admin API · Live"}
+            </button>
+            <span>System Ops</span>
           </div>
         </div>
       </aside>
@@ -4301,13 +4123,13 @@ export default function AdminDashboardPage() {
               </p>
             </div>
           ) : loadError ? (
-            <div className={cn(PANEL, "mx-auto max-w-lg p-8 text-center")}>
-              <AlertTriangle className="mx-auto h-7 w-7 text-amber-400" />
-              <h2 className="mt-3 text-sm font-semibold text-white">Admin data unavailable</h2>
-              <p className="mt-1 text-[12px] leading-relaxed text-slate-400">{loadError}</p>
-              <button type="button" onClick={() => loadAdminData()} className={cn(PRIMARY_BTN, "mt-4")}>
-                <RefreshCw className="h-3.5 w-3.5" /> Try again
-              </button>
+            <div className="mx-auto max-w-lg py-10">
+              <ErrorState
+                theme="dark"
+                title="Admin data unavailable"
+                cause={loadError}
+                onRetry={() => loadAdminData()}
+              />
             </div>
           ) : (
             <div key={activeTab} className="tab-content">
