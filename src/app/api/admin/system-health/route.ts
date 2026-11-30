@@ -1,7 +1,7 @@
 export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import net from "node:net";
-import prisma from "@/lib/db/prisma";
+import prisma, { getDbFailoverStatus, probeDatabase } from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
 import { getRedis } from "@/lib/cache/redisCache";
@@ -96,23 +96,48 @@ export async function GET() {
   const heapUsedMb = Math.round(memory.heapUsed / (1024 * 1024));
   const uptimeSec = Math.floor(process.uptime());
 
-  // ─── 1. PostgreSQL — Real Neon probe ───────────────────────────────────────
+  // ─── 1. Dual-PostgreSQL (Primary Neon + Secondary Failover) probes ────────
+  const [primaryProbe, secondaryProbe] = await Promise.all([
+    probeDatabase("primary"),
+    probeDatabase("secondary"),
+  ]);
+  const dbFailover = getDbFailoverStatus();
+
   let dbStatus: NodeHealthStatus = "HEALTHY";
-  let dbLatencyMs = 0;
+  let dbLatencyMs = primaryProbe.latencyMs;
   let dbDetail = "";
   let dbRca: string | undefined;
   let dbRecovery: string | undefined;
+
+  let secondaryDbStatus: NodeHealthStatus = secondaryProbe.configured
+    ? secondaryProbe.healthy
+      ? secondaryProbe.latencyMs > 600
+        ? "DEGRADED"
+        : "HEALTHY"
+      : "DOWN"
+    : "NOT_CONFIGURED";
+  const secondaryDbLatencyMs = secondaryProbe.latencyMs;
+  let secondaryDbDetail = !secondaryProbe.configured
+    ? "No SECONDARY_DATABASE_URL configured"
+    : secondaryProbe.healthy
+      ? `${dbFailover.activeRole === "secondary" ? "ACTIVE FAILOVER" : "Hot Standby"} · ${secondaryProbe.latencyMs}ms`
+      : secondaryProbe.error || "Standby unreachable";
+  const secondaryDbRca =
+    secondaryProbe.configured && !secondaryProbe.healthy
+      ? "Secondary failover PostgreSQL is unreachable. Automatic failover is currently unavailable."
+      : undefined;
+  const secondaryDbRecovery =
+    secondaryProbe.configured && !secondaryProbe.healthy
+      ? "Verify SECONDARY_DATABASE_URL / POSTGRES_URL credentials and network connectivity."
+      : undefined;
+
   let pendingOutbox = 0;
   let failedOutbox = 0;
   let failedEmails24h = 0;
   let failedPayments24h = 0;
   let activeSessions = 0;
 
-  const dbStart = Date.now();
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    dbLatencyMs = Date.now() - dbStart;
-
+  if (primaryProbe.healthy || secondaryProbe.healthy) {
     const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const [pendingCount, failedOutboxCount, emailFail, payFail, sessionCount] =
       await Promise.all([
@@ -128,21 +153,22 @@ export async function GET() {
     failedEmails24h = emailFail;
     failedPayments24h = payFail;
     activeSessions = sessionCount;
+  }
 
-    if (dbLatencyMs > 500) {
-      dbStatus = "DEGRADED";
-      dbDetail = `Slow query (${dbLatencyMs}ms) · ${activeSessions} sessions`;
-      dbRca = "Database latency exceeded 500ms — Neon compute may be cold-starting.";
-      dbRecovery = "Consider upgrading Neon plan or pinning a compute instance.";
-    } else {
-      dbDetail = `Neon PostgreSQL · ${dbLatencyMs}ms · ${activeSessions} sessions`;
-    }
-  } catch (err) {
-    dbLatencyMs = Date.now() - dbStart;
+  if (!primaryProbe.healthy) {
     dbStatus = "DOWN";
-    dbDetail = err instanceof Error ? err.message : "Connection failed";
-    dbRca = "PostgreSQL is unreachable. DATABASE_URL may be invalid or Neon compute is off.";
+    dbDetail = primaryProbe.error || "Primary DB unreachable";
+    dbRca = secondaryProbe.healthy
+      ? "Primary PostgreSQL is unreachable — traffic automatically failed over to Secondary DB."
+      : "Primary PostgreSQL is unreachable. DATABASE_URL may be invalid or Neon compute is off.";
     dbRecovery = "Verify DATABASE_URL and Neon project status at console.neon.tech.";
+  } else if (dbLatencyMs > 500) {
+    dbStatus = "DEGRADED";
+    dbDetail = `Slow query (${dbLatencyMs}ms) · ${activeSessions} sessions`;
+    dbRca = "Database latency exceeded 500ms — Neon compute may be cold-starting.";
+    dbRecovery = "Consider upgrading Neon plan or pinning a compute instance.";
+  } else {
+    dbDetail = `${dbFailover.activeRole === "primary" ? "Active Primary" : "Recovered"} · ${dbLatencyMs}ms · ${activeSessions} sessions`;
   }
 
   // ─── 2. Redis (Upstash) — Real PING probe ──────────────────────────────────
@@ -351,7 +377,7 @@ export async function GET() {
     },
     {
       id: "postgres",
-      label: "PostgreSQL (Neon)",
+      label: "Primary DB (Neon)",
       layer: "DATA",
       status: dbStatus,
       configured: true,
@@ -359,7 +385,28 @@ export async function GET() {
       detail: dbDetail,
       rcaHint: dbRca,
       recoveryAction: dbRecovery,
-      metrics: { latencyMs: dbLatencyMs, activeSessions },
+      metrics: {
+        role: dbFailover.activeRole === "primary" ? "ACTIVE" : "STANDBY",
+        latencyMs: dbLatencyMs,
+        activeSessions,
+        failoverCount: dbFailover.failoverCount,
+      },
+    },
+    {
+      id: "postgres-secondary",
+      label: "Failover DB (Prisma)",
+      layer: "DATA",
+      status: secondaryDbStatus,
+      configured: secondaryProbe.configured,
+      latencyMs: secondaryDbLatencyMs,
+      detail: secondaryDbDetail,
+      rcaHint: secondaryDbRca,
+      recoveryAction: secondaryDbRecovery,
+      metrics: {
+        role: dbFailover.activeRole === "secondary" ? "ACTIVE" : "HOT_STANDBY",
+        latencyMs: secondaryDbLatencyMs,
+        failoverCount: dbFailover.failoverCount,
+      },
     },
     {
       id: "redis",
@@ -462,6 +509,10 @@ export async function GET() {
       rssMb,
       dbStatus,
       dbLatencyMs,
+      secondaryDbStatus,
+      secondaryDbLatencyMs,
+      activeDbRole: dbFailover.activeRole,
+      failoverCount: dbFailover.failoverCount,
       pendingOutbox,
       failedOutbox,
       bullmqWaiting,

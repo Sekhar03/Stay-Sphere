@@ -33,6 +33,10 @@ interface Summary {
   rssMb: number;
   dbStatus: NodeHealthStatus;
   dbLatencyMs: number;
+  secondaryDbStatus?: NodeHealthStatus;
+  secondaryDbLatencyMs?: number;
+  activeDbRole?: "primary" | "secondary";
+  failoverCount?: number;
   pendingOutbox: number;
   failedOutbox: number;
   bullmqWaiting?: number;
@@ -63,9 +67,10 @@ const NODE_H = 72;
 const POSITIONS: Record<string, { x: number; y: number }> = {
   "edge-ui": { x: 100, y: 240 },
   "nextjs-api": { x: 360, y: 240 },
-  postgres: { x: 640, y: 80 },
-  redis: { x: 640, y: 240 },
-  bullmq: { x: 640, y: 400 },
+  postgres: { x: 640, y: 70 },
+  "postgres-secondary": { x: 640, y: 185 },
+  redis: { x: 640, y: 300 },
+  bullmq: { x: 640, y: 410 },
   payments: { x: 950, y: 80 },
   maps: { x: 950, y: 240 },
   mailer: { x: 950, y: 400 },
@@ -73,7 +78,9 @@ const POSITIONS: Record<string, { x: number; y: number }> = {
 
 const EDGES: { id: string; from: string; to: string; label: string }[] = [
   { id: "e1", from: "edge-ui", to: "nextjs-api", label: "HTTPS / JWT" },
-  { id: "e2", from: "nextjs-api", to: "postgres", label: "Prisma SQL" },
+  { id: "e2", from: "nextjs-api", to: "postgres", label: "Primary SQL" },
+  { id: "e2b", from: "nextjs-api", to: "postgres-secondary", label: "Auto Failover" },
+  { id: "e2c", from: "postgres", to: "postgres-secondary", label: "Standby" },
   { id: "e3", from: "nextjs-api", to: "redis", label: "Cache / RL" },
   { id: "e4", from: "nextjs-api", to: "bullmq", label: "Job Enqueue" },
   { id: "e5", from: "redis", to: "bullmq", label: "Queue Stream" },
@@ -86,6 +93,7 @@ const ICONS: Record<string, React.ComponentType<{ className?: string; color?: st
   "edge-ui": Globe,
   "nextjs-api": Server,
   postgres: Database,
+  "postgres-secondary": Database,
   redis: Cpu,
   bullmq: Layers,
   payments: CreditCard,

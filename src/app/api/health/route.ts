@@ -1,15 +1,39 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse } from "next/server";
-import prisma from "@/lib/db/prisma";
+import { getDbFailoverStatus, probeDatabase } from "@/lib/db/prisma";
 import { getRedis } from "@/lib/cache/redisCache";
 import { rentReminderQueue } from "@/lib/queue/rentQueue";
 
 export async function GET() {
   try {
-    // Database liveness + latency check (Section 2.10: Excludes 3rd parties so LB does not evict healthy instances)
-    const dbStart = Date.now();
-    await prisma.$queryRaw`SELECT 1`;
-    const dbLatencyMs = Date.now() - dbStart;
+    // Dual-DB liveness + latency check (Section 2.10: Excludes 3rd parties so LB does not evict healthy instances)
+    const [primaryProbe, secondaryProbe] = await Promise.all([
+      probeDatabase("primary"),
+      probeDatabase("secondary"),
+    ]);
+    const failover = getDbFailoverStatus();
+    const anyDbHealthy = primaryProbe.healthy || secondaryProbe.healthy;
+    const activeLatencyMs =
+      failover.activeRole === "secondary" && secondaryProbe.healthy
+        ? secondaryProbe.latencyMs
+        : primaryProbe.healthy
+        ? primaryProbe.latencyMs
+        : secondaryProbe.latencyMs;
+
+    if (!anyDbHealthy) {
+      return NextResponse.json(
+        {
+          status: "DEGRADED",
+          service: "StaySphere Platform",
+          timestamp: new Date().toISOString(),
+          database: "DISCONNECTED",
+          databases: { primary: primaryProbe, secondary: secondaryProbe },
+          failover,
+          error: primaryProbe.error || secondaryProbe.error || "All database nodes unreachable",
+        },
+        { status: 503 }
+      );
+    }
 
     const redis = getRedis();
     const redisStatus = !process.env.REDIS_URL
@@ -21,12 +45,22 @@ export async function GET() {
     const memoryUsage = process.memoryUsage();
 
     return NextResponse.json({
-      status: "HEALTHY",
+      status: primaryProbe.healthy ? "HEALTHY" : "DEGRADED_FAILOVER",
       service: "StaySphere Platform",
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.floor(process.uptime()),
       database: "CONNECTED",
-      dbLatencyMs,
+      activeDb: failover.activeRole,
+      dbLatencyMs: activeLatencyMs,
+      databases: {
+        primary: primaryProbe,
+        secondary: secondaryProbe,
+      },
+      failover: {
+        activeRole: failover.activeRole,
+        failoverCount: failover.failoverCount,
+        failedOverAt: failover.failedOverAt,
+      },
       redis: redisStatus,
       rentQueue: rentReminderQueue ? "ENABLED" : "IN_MEMORY_FALLBACK",
       memory: {
