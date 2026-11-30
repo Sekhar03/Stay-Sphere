@@ -339,7 +339,13 @@ export default function HomePage() {
         next: { revalidate: 60 },
       } as RequestInit);
       if (!res.ok) {
-        throw new Error(`Unable to load listings (HTTP ${res.status}). Please retry in a moment.`);
+        const friendlyMsg =
+          res.status === 429
+            ? "Too many requests right now. Please wait a moment and try again."
+            : res.status >= 500
+              ? "Our listings service is temporarily unavailable. Please try again in a moment."
+              : "We couldn't load properties with these filters. Please try again.";
+        throw new Error(friendlyMsg);
       }
       const data = await res.json();
       const mapped = (data.properties || []).map(mapProperty);
@@ -364,10 +370,17 @@ export default function HomePage() {
     } catch (err: any) {
       if (err.name !== "AbortError") {
         console.error("Failed to fetch properties:", err);
+        const msg = typeof err?.message === "string" ? err.message : "";
+        const isTechnical =
+          !msg ||
+          /HTTP\s*\d{3}/i.test(msg) ||
+          /failed to fetch|networkerror|unexpected token|json/i.test(msg);
         setFetchError(
           !navigator.onLine
             ? "You appear to be offline. Reconnect to load fresh listings."
-            : err?.message || "We couldn't reach the listings service. Please try again."
+            : isTechnical
+              ? "We couldn't load properties right now. Please try again in a moment."
+              : msg
         );
       }
     } finally {

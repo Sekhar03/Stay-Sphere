@@ -77,15 +77,29 @@ const LISTING_INCLUDE = {
 // Helper to build the aggregated rating for a list of property ids in one query
 async function getPropertyRatings(ids: string[]) {
   if (ids.length === 0) return new Map<string, { avg: number; count: number }>();
-  const agg = await prisma.review.groupBy({
-    by: ["propertyId"],
-    where: { propertyId: { in: ids }, isApproved: true },
-    _avg: { rating: true },
-    _count: { rating: true },
-  });
-  return new Map(
-    agg.map((r) => [r.propertyId, { avg: r._avg.rating ?? 0, count: r._count.rating }])
-  );
+  try {
+    const agg = await prisma.review.groupBy({
+      by: ["propertyId"],
+      where: { propertyId: { in: ids }, isApproved: true },
+      _avg: { rating: true },
+      _count: { rating: true },
+    });
+    return new Map(
+      agg.map((r) => [r.propertyId, { avg: r._avg.rating ?? 0, count: r._count.rating }])
+    );
+  } catch (err) {
+    console.warn("Property ratings aggregation failed, continuing without ratings:", err);
+    return new Map<string, { avg: number; count: number }>();
+  }
+}
+
+async function queryWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return await fn();
+  }
 }
 
 export async function GET(req: NextRequest) {
@@ -95,18 +109,19 @@ export async function GET(req: NextRequest) {
     const locality = searchParams.get("locality");
     const propertyType = searchParams.get("propertyType");
     const gender = searchParams.get("gender") as GenderPreference | null;
-    const food = searchParams.get("food") as FoodOption | null;
+    const food = searchParams.get("food");
     const minRent = searchParams.get("minRent");
     const maxRent = searchParams.get("maxRent");
     const sharing = searchParams.get("sharing");
     const search = searchParams.get("search");
-    const page = parseInt(searchParams.get("page") || "1", 10);
-    const limit = Math.min(parseInt(searchParams.get("limit") || "12", 10), 24);
+    const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
+    const limit = Math.min(Math.max(1, parseInt(searchParams.get("limit") || "12", 10) || 12), 24);
     const sortBy = searchParams.get("sortBy") || "createdAt";
+    const hasTour = searchParams.get("hasTour") === "true";
 
     const session = await getServerSession();
     const isPublicSearch = Boolean(
-      city || locality || propertyType || gender || food || minRent || maxRent || sharing || search
+      city || locality || propertyType || gender || food || minRent || maxRent || sharing || search || hasTour
     );
 
     const where: any = {};
@@ -142,12 +157,24 @@ export async function GET(req: NextRequest) {
     }
 
     if (gender) where.genderPreference = gender;
-    if (food) where.foodOption = food;
+    if (food === "true") {
+      where.foodOption = { not: "NONE" };
+    } else if (food) {
+      where.foodOption = food;
+    }
+
+    if (hasTour) {
+      where.virtualTours = { some: {} };
+    }
 
     if (minRent || maxRent) {
-      where.startingRent = {};
-      if (minRent) where.startingRent.gte = parseFloat(minRent);
-      if (maxRent) where.startingRent.lte = parseFloat(maxRent);
+      const minVal = minRent ? parseFloat(minRent) : NaN;
+      const maxVal = maxRent ? parseFloat(maxRent) : NaN;
+      if (!Number.isNaN(minVal) || !Number.isNaN(maxVal)) {
+        where.startingRent = {};
+        if (!Number.isNaN(minVal)) where.startingRent.gte = minVal;
+        if (!Number.isNaN(maxVal)) where.startingRent.lte = maxVal;
+      }
     }
 
     if (sharing) {
@@ -187,16 +214,18 @@ export async function GET(req: NextRequest) {
     }
 
     // ── Single parallel query: count + rows ──────────────────────────────────
-    const [total, properties] = await Promise.all([
-      prisma.pGProperty.count({ where }),
-      prisma.pGProperty.findMany({
-        where,
-        skip: (page - 1) * limit,
-        take: limit,
-        orderBy,
-        include: LISTING_INCLUDE as any,
-      }),
-    ]);
+    const [total, properties] = await queryWithRetry(() =>
+      Promise.all([
+        prisma.pGProperty.count({ where }),
+        prisma.pGProperty.findMany({
+          where,
+          skip: (page - 1) * limit,
+          take: limit,
+          orderBy,
+          include: LISTING_INCLUDE as any,
+        }),
+      ])
+    );
 
     // ── Ratings via a single aggregation query ────────────────────────────────
     const ids = properties.map((p) => p.id);
