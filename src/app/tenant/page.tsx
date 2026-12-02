@@ -60,7 +60,7 @@ function TenantLoginForm() {
         body: JSON.stringify({ email, password }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || "Login failed");
       }
@@ -224,20 +224,20 @@ function TenantLoginForm() {
               WebkitTapHighlightColor: "transparent",
             }}
           >
-            <div className="text-[11px] font-bold text-slate-800">Rahul Sharma</div>
+            <div className="text-[11px] font-bold text-slate-800">Subhashree Mohanty</div>
             <div className="text-[10px] text-slate-500 truncate">tenant1@staysphere.in</div>
           </button>
           <button
             type="button"
-            onClick={() => handleQuickTenantLogin("tenant2@staysphere.in")}
+            onClick={() => handleQuickTenantLogin("sourav.dash@staysphere.in")}
             className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-left cursor-pointer btn-press"
             style={{
               transition: "transform 160ms var(--ease-out), background-color 150ms var(--ease-out), border-color 150ms var(--ease-out)",
               WebkitTapHighlightColor: "transparent",
             }}
           >
-            <div className="text-[11px] font-bold text-slate-800">Pooja Patel</div>
-            <div className="text-[10px] text-slate-500 truncate">tenant2@staysphere.in</div>
+            <div className="text-[11px] font-bold text-slate-800">Sourav Dash</div>
+            <div className="text-[10px] text-slate-500 truncate">sourav.dash@staysphere.in</div>
           </button>
         </div>
       </div>

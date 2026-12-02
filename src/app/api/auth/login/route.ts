@@ -1,6 +1,6 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
-import prisma from "@/lib/db/prisma";
+import prisma, { isDatabaseConnectivityError } from "@/lib/db/prisma";
 import { loginSchema } from "@/lib/validators";
 import { comparePassword, signToken, TOKEN_COOKIE_NAME } from "@/lib/auth/jwt";
 import { Role } from "@/lib/constants";
@@ -154,8 +154,18 @@ export async function POST(req: NextRequest) {
 
     return res;
   } catch (error: any) {
+    if (error instanceof SyntaxError) {
+      return NextResponse.json({ error: "Invalid request payload" }, { status: 400 });
+    }
     if (error?.errors) {
       return NextResponse.json({ error: error.errors[0]?.message || "Validation error" }, { status: 400 });
+    }
+    if (isDatabaseConnectivityError(error)) {
+      console.error("Login database connectivity error:", error);
+      return NextResponse.json(
+        { error: "Database connection interrupted. Please try again in a moment." },
+        { status: 503 }
+      );
     }
     console.error("Login error:", error);
     return NextResponse.json({ error: "Failed to sign in" }, { status: 500 });

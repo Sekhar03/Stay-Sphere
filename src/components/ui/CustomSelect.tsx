@@ -54,7 +54,7 @@ export default function CustomSelect({
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className={`w-full bg-slate-50/70 hover:bg-slate-100/80 active:bg-slate-200/70 border border-slate-200/80 rounded-xl px-3 py-2.5 text-xs text-left font-medium transition-all duration-150 flex items-center justify-between gap-2 shadow-xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 ${
+        className={`w-full h-10 bg-slate-50/70 hover:bg-slate-100/80 active:bg-slate-200/70 border border-slate-200/80 rounded-xl px-3 text-xs text-left font-medium transition-all duration-150 flex items-center justify-between gap-2 shadow-xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 ${
           isOpen ? "ring-2 ring-blue-500/20 border-blue-500 bg-white" : ""
         }`}
       >

@@ -16,6 +16,7 @@ import {
   Utensils,
   Zap,
   ArrowLeft,
+  ChevronLeft,
   ChevronRight,
   Shield,
   Layers,
@@ -73,6 +74,7 @@ export default function PropertyDetailsPage() {
 
   // Schedule visit modal state
   const [visitModalOpen, setVisitModalOpen] = useState(false);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [bookingKycPending, setBookingKycPending] = useState(false);
   const [currentUser, setCurrentUser] = useState<any>(null);
 
@@ -232,8 +234,41 @@ export default function PropertyDetailsPage() {
     }
   };
 
+  const rawGalleryPhotos = [
+    ...(Array.isArray(property.mediaItems)
+      ? property.mediaItems.map((m: any) => ({
+          url: m?.url,
+          variants: m?.variants,
+          blurData: m?.blurData,
+        }))
+      : []),
+    ...(Array.isArray(property.media)
+      ? property.media.map((m: any) => ({
+          url: m?.url,
+          variants: m?.variants,
+          blurData: m?.blurData,
+        }))
+      : []),
+    ...(Array.isArray(property.images)
+      ? property.images.map((url: string) => ({ url }))
+      : []),
+  ].filter((item) => typeof item.url === "string" && item.url.trim().length > 0);
+
+  const seenGalleryUrls = new Set<string>();
+  const galleryPhotos = rawGalleryPhotos.filter((item) => {
+    if (seenGalleryUrls.has(item.url)) return false;
+    seenGalleryUrls.add(item.url);
+    return true;
+  });
+  if (galleryPhotos.length === 0) {
+    galleryPhotos.push({ url: "/images/hero-poster.jpg" });
+  }
+  const activeGalleryIdx = Math.min(activePhotoIdx, galleryPhotos.length - 1);
+  const extraGalleryPhotos = galleryPhotos.slice(1, 5);
+  const displayedRent = Number(activeRoom?.monthlyRent || property.startingRent || 6500);
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 pb-16">
+    <div className="min-h-screen bg-slate-50 text-slate-800 pb-24 lg:pb-16">
       {/* Breadcrumb */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">
         <div className="flex items-center gap-1.5 text-xs text-slate-500">
@@ -324,17 +359,63 @@ export default function PropertyDetailsPage() {
 
       {/* Photo Grid */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-6">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-2 rounded-xl overflow-hidden relative">
-          <div className="md:col-span-2 h-64 sm:h-80 relative bg-slate-200 overflow-hidden">
+        {/* Mobile Photo Carousel */}
+        <div className="md:hidden relative h-64 sm:h-80 rounded-xl overflow-hidden bg-slate-200">
+          <SafeImage
+            src={galleryPhotos[activeGalleryIdx].url}
+            variants={galleryPhotos[activeGalleryIdx].variants}
+            blurData={galleryPhotos[activeGalleryIdx].blurData}
+            alt={`${property.name} photo ${activeGalleryIdx + 1}`}
+            fill
+            priority
+            className="w-full h-full object-cover"
+          />
+          {galleryPhotos.length > 1 && (
+            <>
+              <button
+                type="button"
+                aria-label="Previous photo"
+                onClick={() =>
+                  setActivePhotoIdx((prev) => (prev - 1 + galleryPhotos.length) % galleryPhotos.length)
+                }
+                className="absolute left-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 hover:bg-white text-slate-800 shadow-xs flex items-center justify-center cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Next photo"
+                onClick={() => setActivePhotoIdx((prev) => (prev + 1) % galleryPhotos.length)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 hover:bg-white text-slate-800 shadow-xs flex items-center justify-center cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-medium tabular-nums">
+                {activeGalleryIdx + 1} / {galleryPhotos.length}
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Desktop Adaptive Photo Grid */}
+        <div
+          className={`hidden md:grid gap-2 rounded-xl overflow-hidden h-80 ${
+            galleryPhotos.length === 1
+              ? "grid-cols-1"
+              : galleryPhotos.length === 2
+              ? "grid-cols-2"
+              : "grid-cols-4"
+          }`}
+        >
+          <div
+            className={`relative bg-slate-200 overflow-hidden h-full ${
+              galleryPhotos.length >= 3 ? "col-span-2" : ""
+            }`}
+          >
             <SafeImage
-              src={
-                property.mediaItems?.[0]?.url ||
-                property.media?.[0]?.url ||
-                property.images?.[0] ||
-                "https://images.unsplash.com/photo-1555854877-bab0e564b8d5?auto=format&fit=crop&w=1200&q=80"
-              }
-              variants={property.mediaItems?.[0]?.variants}
-              blurData={property.mediaItems?.[0]?.blurData}
+              src={galleryPhotos[0].url}
+              variants={galleryPhotos[0].variants}
+              blurData={galleryPhotos[0].blurData}
               alt={property.name}
               fill
               priority
@@ -342,25 +423,49 @@ export default function PropertyDetailsPage() {
             />
           </div>
 
-          <div className="hidden md:grid md:col-span-2 grid-cols-2 gap-2 h-80">
-            {[1, 2, 3, 4].map((idx) => (
-              <div key={idx} className="relative bg-slate-100 overflow-hidden">
-                <SafeImage
-                  src={
-                    property.mediaItems?.[idx]?.url ||
-                    property.media?.[idx]?.url ||
-                    property.images?.[idx] ||
-                    "https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=600&q=80"
-                  }
-                  variants={property.mediaItems?.[idx]?.variants}
-                  blurData={property.mediaItems?.[idx]?.blurData}
-                  alt={`${property.name} view ${idx}`}
-                  fill
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            ))}
-          </div>
+          {galleryPhotos.length === 2 && (
+            <div className="relative bg-slate-100 overflow-hidden h-full">
+              <SafeImage
+                src={galleryPhotos[1].url}
+                variants={galleryPhotos[1].variants}
+                blurData={galleryPhotos[1].blurData}
+                alt={`${property.name} view 2`}
+                fill
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
+
+          {galleryPhotos.length >= 3 && (
+            <div
+              className={`col-span-2 grid gap-2 h-80 ${
+                extraGalleryPhotos.length === 2 ? "grid-cols-2" : "grid-cols-2 grid-rows-2"
+              }`}
+            >
+              {extraGalleryPhotos.map((photo, idx) => (
+                <div
+                  key={`${photo.url}-${idx}`}
+                  className={`relative bg-slate-100 overflow-hidden ${
+                    extraGalleryPhotos.length === 3 && idx === 0 ? "col-span-2" : ""
+                  }`}
+                >
+                  <SafeImage
+                    src={photo.url}
+                    variants={photo.variants}
+                    blurData={photo.blurData}
+                    alt={`${property.name} view ${idx + 2}`}
+                    fill
+                    className="w-full h-full object-cover"
+                  />
+                  {idx === extraGalleryPhotos.length - 1 && galleryPhotos.length > 5 && (
+                    <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-medium">
+                      +{galleryPhotos.length - 5} more
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -464,23 +569,24 @@ export default function PropertyDetailsPage() {
                           </div>
 
                           {/* Room Amenities */}
-                          <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap gap-1">
-                            {rm.hasAttachedBath && (
-                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 font-medium">
-                                <Bath className="w-3 h-3 text-teal-600" /> Attached Bath
-                              </span>
-                            )}
-                            {rm.hasBalcony && (
-                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-medium">
-                                <Sun className="w-3 h-3 text-sky-600" /> Balcony
-                              </span>
-                            )}
-                            {rm.hasAirCondition && (
-                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-medium">
-                                <Wind className="w-3 h-3 text-blue-600" /> AC
-                              </span>
-                            )}
-                          </div>
+                          {(rm.hasAttachedBath || rm.hasBalcony || rm.hasAirCondition) && (
+                            <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
+                              {[
+                                rm.hasAttachedBath && { label: "Attached Bath", Icon: Bath },
+                                rm.hasBalcony && { label: "Balcony", Icon: Sun },
+                                rm.hasAirCondition && { label: "AC", Icon: Wind },
+                              ]
+                                .filter((item): item is { label: string; Icon: typeof Bath } => Boolean(item))
+                                .map(({ label, Icon }) => (
+                                  <span
+                                    key={label}
+                                    className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 font-medium"
+                                  >
+                                    <Icon className="w-3 h-3 text-slate-500" /> {label}
+                                  </span>
+                                ))}
+                            </div>
+                          )}
 
                           {/* Bed status summary */}
                           <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
@@ -506,17 +612,17 @@ export default function PropertyDetailsPage() {
                   <h3 className="text-sm font-semibold text-slate-900">
                     Included amenities &amp; facilities
                   </h3>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <ul className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-2 text-xs text-slate-700">
                     {property.propertyAmenities?.map((pa: any) => (
-                      <div
-                        key={pa.id}
-                        className="flex items-center gap-2 p-2 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700"
-                      >
-                        <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <li key={pa.id} className="flex items-start gap-2 leading-snug">
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-slate-400 mt-1.5 shrink-0"
+                          aria-hidden="true"
+                        />
                         <span>{pa.amenity.name}</span>
-                      </div>
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                 </div>
 
                 {/* Daily Meal Schedule & Food Facility */}
@@ -533,7 +639,7 @@ export default function PropertyDetailsPage() {
                           : "Self-cooking facilities available for residents"}
                       </p>
                     </div>
-                    <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md">
+                    <span className="text-[11px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md">
                       {property.foodIncluded
                         ? `${titleCase(property.foodOption || "THREE_MEALS")} Included`
                         : "No Food / Self-Cooking"}
@@ -575,10 +681,10 @@ export default function PropertyDetailsPage() {
                             return (
                               <div
                                 key={m.key}
-                                className="p-3 bg-amber-50/50 rounded-xl border border-amber-200/80 space-y-2"
+                                className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-2"
                               >
                                 <div className="flex items-center justify-between">
-                                  <span className="font-bold text-xs text-slate-900">
+                                  <span className="font-semibold text-xs text-slate-900">
                                     {m.title}
                                   </span>
                                   <span className="text-[10px] text-slate-500 font-medium">{m.time}</span>
@@ -588,7 +694,7 @@ export default function PropertyDetailsPage() {
                                     {dishes.map((dish: string, dIdx: number) => (
                                       <span
                                         key={dIdx}
-                                        className="bg-white text-amber-900 border border-amber-200 rounded-md px-2 py-0.5 text-xs font-medium"
+                                        className="bg-white text-slate-700 border border-slate-200 rounded-md px-2 py-0.5 text-xs font-medium"
                                       >
                                         {dish}
                                       </span>
@@ -755,7 +861,7 @@ export default function PropertyDetailsPage() {
           </div>
 
           {/* Sticky Booking Widget */}
-          <div className="lg:col-span-1 space-y-4">
+          <div id="booking-sidebar" className="lg:col-span-1 space-y-4 scroll-mt-20">
             <div className="sticky top-20 bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-xs">
               <div className="border-b border-slate-200 pb-3">
                 <span className="text-xs text-slate-500 block">Monthly rent</span>
@@ -955,6 +1061,34 @@ export default function PropertyDetailsPage() {
               )}
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Sticky Mobile Booking Bar */}
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-4 py-3 shadow-[0_-4px_20px_rgba(15,23,42,0.08)]">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <span className="block text-[11px] font-medium text-slate-500 truncate">
+              {activeRoom ? `${titleCase(activeRoom.sharingType)} sharing` : "Starting rent"}
+            </span>
+            <div className="flex items-baseline gap-1">
+              <span className="text-lg font-bold text-slate-900 tabular-nums">
+                ₹{displayedRent.toLocaleString("en-IN")}
+              </span>
+              <span className="text-xs text-slate-500">/mo</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              document
+                .getElementById("booking-sidebar")
+                ?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+            className="shrink-0 bg-[#0071e3] hover:bg-[#0077ed] text-white text-xs font-semibold px-5 py-2.5 rounded-lg transition-colors cursor-pointer"
+          >
+            Reserve bed
+          </button>
         </div>
       </div>
 

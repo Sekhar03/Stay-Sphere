@@ -49,7 +49,7 @@
     --border: 240 6% 90%;
     --input: 240 6% 90%;
     --ring: 211 100% 45%;
-    --radius: 1rem;
+    --radius: 0.5rem;
   }
 
   .dark,

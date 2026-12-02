@@ -25,6 +25,7 @@ export interface SafeImageProps {
   priority?: boolean;
   objectFit?: "cover" | "contain" | "fill" | "none";
   fallbackText?: string;
+  showRetryButton?: boolean;
   sizes?: string;
   onClick?: () => void;
 }
@@ -41,7 +42,8 @@ export default function SafeImage({
   containerClassName = "",
   priority = false,
   objectFit = "cover",
-  fallbackText = "Image unavailable",
+  fallbackText = "Photo preview",
+  showRetryButton = false,
   sizes = "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw",
   onClick,
 }: SafeImageProps) {
@@ -130,15 +132,17 @@ export default function SafeImage({
         <span className="text-[11px] font-medium text-slate-400 text-center px-2 line-clamp-1">
           {fallbackText}
         </span>
-        <button
-          type="button"
-          onClick={handleManualRetry}
-          title="Retry loading image"
-          className="mt-1 text-[10px] text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
-        >
-          <RefreshCw className="w-2.5 h-2.5" />
-          <span>Retry</span>
-        </button>
+        {showRetryButton && (
+          <button
+            type="button"
+            onClick={handleManualRetry}
+            title="Retry loading image"
+            className="mt-1 text-[10px] text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
+          >
+            <RefreshCw className="w-2.5 h-2.5" />
+            <span>Retry</span>
+          </button>
+        )}
       </div>
     );
   }

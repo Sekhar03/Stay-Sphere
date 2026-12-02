@@ -143,6 +143,11 @@ export function isDatabaseConnectivityError(err: unknown): boolean {
     msg.includes("can't reach database server") ||
     msg.includes("connection refused") ||
     msg.includes("connection terminated") ||
+    msg.includes("connection closed") ||
+    msg.includes("server has closed the connection") ||
+    msg.includes("error in postgresql connection") ||
+    msg.includes("kind: closed") ||
+    msg.includes("broken pipe") ||
     msg.includes("econnrefused") ||
     msg.includes("enotfound") ||
     msg.includes("etimedout") ||
@@ -331,25 +336,37 @@ async function executeQuery<T>(
   } catch (err) {
     if (!isDatabaseConnectivityError(err)) throw err;
 
-    // Primary connectivity failure → fail over to secondary for reads
-    if (isOnPrimary && secondaryClient) {
-      triggerFailover(err, isWrite);
+    // Retry once on the active client in case a pooled Neon/PostgreSQL socket closed while idle
+    try {
+      const retryResult = await delegate[methodKey](...args) as T;
+      if (isWrite && isOnPrimary && didActuallyMutate(methodKey, retryResult)) {
+        recordDbMutation();
+        replicateAsync(modelKey, methodKey, args, retryResult);
+      }
+      return retryResult;
+    } catch (retryErr) {
+      if (!isDatabaseConnectivityError(retryErr)) throw retryErr;
 
-      if (isWrite) {
-        throw writeRejectedError();
+      // Primary connectivity failure → fail over to secondary for reads
+      if (isOnPrimary && secondaryClient) {
+        triggerFailover(retryErr, isWrite);
+
+        if (isWrite) {
+          throw writeRejectedError();
+        }
+
+        // Retry read on secondary
+        const secDelegate = (
+          secondaryClient as unknown as Record<
+            string,
+            Record<string, (...a: unknown[]) => Promise<unknown>>
+          >
+        )[modelKey];
+        return await secDelegate[methodKey](...args) as T;
       }
 
-      // Retry read on secondary
-      const secDelegate = (
-        secondaryClient as unknown as Record<
-          string,
-          Record<string, (...a: unknown[]) => Promise<unknown>>
-        >
-      )[modelKey];
-      return await secDelegate[methodKey](...args) as T;
+      throw retryErr;
     }
-
-    throw err;
   }
 }
 

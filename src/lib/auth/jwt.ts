@@ -6,7 +6,7 @@ import { cookies } from "next/headers";
 // Lazy getter — evaluated per call, not at module load, so Next.js static
 // analysis never throws during `next build` even when JWT_SECRET is absent.
 export function getJwtSecret(): string {
-  const secret = process.env.JWT_SECRET;
+  const secret = process.env.JWT_SECRET || process.env.COOKIE_SECRET;
   if (!secret || secret.trim().length === 0) {
     if (process.env.NODE_ENV === "production") {
       throw new Error("FATAL: JWT_SECRET environment variable is missing in production.");

@@ -149,7 +149,7 @@ export default function Navbar() {
   return (
     <header className="sticky top-0 z-50 bg-white/95 border-b border-black/[0.06] transition-all">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-15 py-0" style={{ height: "60px" }}>
+        <div className="flex items-center justify-between h-16">
           {/* Brand & City selector */}
           <div className="flex items-center gap-5">
             <Link
@@ -531,41 +531,117 @@ export default function Navbar() {
             </Link>
           </div>
 
+          {/* Mobile City / Locality Selector */}
+          <div className="lg:hidden flex items-center gap-2 border border-slate-200 bg-slate-50 px-3 py-2 rounded-xl text-xs text-slate-700">
+            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <label htmlFor="mobile-city-select" className="text-[11px] font-medium text-slate-500 shrink-0">
+              Location:
+            </label>
+            <select
+              id="mobile-city-select"
+              value={selectedCity}
+              onChange={(e) => {
+                setSelectedCity(e.target.value);
+                setMobileMenuOpen(false);
+                router.push(`/?city=${e.target.value}`);
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(new Event("staysphere:filter"));
+                }
+              }}
+              className="flex-1 bg-transparent text-xs text-slate-900 font-semibold focus:outline-none cursor-pointer"
+            >
+              <option value="Bhubaneswar">Bhubaneswar (All)</option>
+              <option value="Patia">Patia</option>
+              <option value="Chandrasekharpur">Chandrasekharpur</option>
+              <option value="Jayadev Vihar">Jayadev Vihar</option>
+              <option value="Khandagiri">Khandagiri</option>
+              <option value="Saheed Nagar">Saheed Nagar</option>
+            </select>
+          </div>
+
           {/* Portals & Auth Action Card */}
-          <div className="space-y-2 pt-1">
-            <div className="grid grid-cols-3 gap-2">
+          {currentUser ? (
+            <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200/70 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 truncate">{currentUser.name}</p>
+                  <p className="text-[11px] text-slate-500 capitalize">
+                    {currentUser.role.replace("_", " ").toLowerCase()}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleLogout();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign out
+                </button>
+              </div>
               <Link
-                href="/tenant"
+                href={
+                  currentUser.role === "SUPER_ADMIN"
+                    ? "/admin"
+                    : currentUser.role === "PG_OWNER"
+                    ? "/owner/dashboard"
+                    : currentUser.role === "PG_STAFF"
+                    ? "/staff/dashboard"
+                    : "/dashboard"
+                }
                 onClick={() => setMobileMenuOpen(false)}
-                className="py-2 px-1 text-center text-[11px] font-semibold text-slate-700 bg-slate-100/90 hover:bg-slate-200 rounded-xl transition-colors"
+                className="flex items-center justify-center gap-2 w-full py-2.5 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors"
               >
-                Tenant Login
-              </Link>
-              <Link
-                href="/owner"
-                onClick={() => setMobileMenuOpen(false)}
-                className="py-2 px-1 text-center text-[11px] font-semibold text-slate-700 bg-slate-100/90 hover:bg-slate-200 rounded-xl transition-colors"
-              >
-                Owner / Staff
-              </Link>
-              <Link
-                href="/admin"
-                onClick={() => setMobileMenuOpen(false)}
-                className="py-2 px-1 text-center text-[11px] font-semibold text-slate-700 bg-slate-100/90 hover:bg-slate-200 rounded-xl transition-colors"
-              >
-                Admin
+                <span>
+                  {currentUser.role === "SUPER_ADMIN"
+                    ? "Open Admin Console"
+                    : currentUser.role === "PG_OWNER"
+                    ? "Open Owner Portal"
+                    : currentUser.role === "PG_STAFF"
+                    ? "Open Staff Dashboard"
+                    : "Open Resident Dashboard"}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             </div>
+          ) : (
+            <div className="space-y-2 pt-1">
+              <div className="grid grid-cols-3 gap-2">
+                <Link
+                  href="/tenant"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="py-2 px-1 text-center text-[11px] font-semibold text-slate-700 bg-slate-100/90 hover:bg-slate-200 rounded-xl transition-colors"
+                >
+                  Tenant Login
+                </Link>
+                <Link
+                  href="/owner"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="py-2 px-1 text-center text-[11px] font-semibold text-slate-700 bg-slate-100/90 hover:bg-slate-200 rounded-xl transition-colors"
+                >
+                  Owner / Staff
+                </Link>
+                <Link
+                  href="/admin"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="py-2 px-1 text-center text-[11px] font-semibold text-slate-700 bg-slate-100/90 hover:bg-slate-200 rounded-xl transition-colors"
+                >
+                  Admin
+                </Link>
+              </div>
 
-            <Link
-              href="/register"
-              onClick={() => setMobileMenuOpen(false)}
-              className="flex items-center justify-center gap-2 w-full py-3 rounded-2xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.99] transition-all shadow-md shadow-blue-500/25 cursor-pointer"
-            >
-              <span>Create Account / Sign Up</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
+              <Link
+                href="/register"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-center gap-2 w-full py-3 rounded-2xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.99] transition-all shadow-md shadow-blue-500/25 cursor-pointer"
+              >
+                <span>Create Account / Sign Up</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          )}
         </div>
       )}
     </header>

@@ -355,13 +355,13 @@ async function main() {
       media: {
         create: [
           {
-            url: "https://images.unsplash.com/photo-1540518614846-7ede433c4ef8?auto=format&fit=crop&w=1200&q=80",
+            url: "https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?auto=format&fit=crop&w=1200&q=80",
             caption: "Executive Double Sharing Bedroom",
             isCover: true,
             sortOrder: 0,
           },
           {
-            url: "https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?auto=format&fit=crop&w=1200&q=80",
+            url: "https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=1200&q=80",
             caption: "Private Study Space & Wardrobe",
             isCover: false,
             sortOrder: 1,
