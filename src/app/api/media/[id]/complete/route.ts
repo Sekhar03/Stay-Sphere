@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getServerSession } from "@/lib/auth/jwt";
+import { requireAuth } from "@/lib/auth/rbac";
 import { readFileBuffer, saveFileBuffer, buildStorageKey } from "@/lib/media/storage";
 import { processServerImage } from "@/lib/media/serverCompressor";
 import { MediaKind } from "@/lib/media/compress";
@@ -11,10 +11,9 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession();
-    if (!session) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAuth();
+    if ("errorResponse" in auth) return auth.errorResponse;
+    const session = auth.user;
 
     const { id: mediaId } = await params;
 
@@ -163,7 +162,7 @@ export async function POST(
   } catch (error: any) {
     console.error("Complete media upload error:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to finalize media processing" },
+      { error: "Failed to finalize media processing" },
       { status: 500 }
     );
   }

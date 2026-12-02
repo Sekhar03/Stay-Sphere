@@ -258,17 +258,13 @@ export default function PropertyDetailsPage() {
           <div>
             <div className="flex flex-wrap items-center gap-2 mb-1.5">
               <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
-                property.propertyType === "RENTED_ROOM"
-                  ? "bg-amber-50 text-amber-800 border-amber-200"
-                  : property.propertyType === "FLAT"
+                property.propertyType === "FLAT"
                   ? "bg-emerald-50 text-emerald-800 border-emerald-200"
                   : property.propertyType === "HOSTEL"
                   ? "bg-purple-50 text-purple-800 border-purple-200"
                   : "bg-blue-50 text-blue-800 border-blue-200"
               }`}>
-                {property.propertyType === "RENTED_ROOM"
-                  ? "Private Rented Room"
-                  : property.propertyType === "FLAT"
+                {property.propertyType === "FLAT"
                   ? "Flat / Apartment"
                   : property.propertyType === "HOSTEL"
                   ? "Student Hostel"

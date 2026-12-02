@@ -1,15 +1,24 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import { saveFileBuffer } from "@/lib/media/storage";
-import { getServerSession } from "@/lib/auth/jwt";
+import { requireAuth } from "@/lib/auth/rbac";
 import prisma from "@/lib/db/prisma";
+
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15MB
+const ALLOWED_UPLOAD_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+  "application/pdf",
+]);
 
 export async function PUT(req: NextRequest) {
   try {
-    const session = await getServerSession();
-    if (!session) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAuth();
+    if ("errorResponse" in auth) return auth.errorResponse;
+    const session = auth.user;
 
     const { searchParams } = new URL(req.url);
     const key = searchParams.get("key");
@@ -41,14 +50,26 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    const contentLength = Number(req.headers.get("content-length") || "0");
+    if (contentLength > MAX_UPLOAD_BYTES) {
+      return NextResponse.json({ error: "Upload exceeds 15MB limit" }, { status: 413 });
+    }
+
+    const contentType = (req.headers.get("content-type") || "image/webp").split(";")[0].trim();
+    if (!ALLOWED_UPLOAD_TYPES.has(contentType)) {
+      return NextResponse.json({ error: "Unsupported media Content-Type" }, { status: 400 });
+    }
+
     const arrayBuffer = await req.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    if (buffer.length === 0) {
-      return NextResponse.json({ error: "Empty upload stream" }, { status: 400 });
+    if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+      return NextResponse.json(
+        { error: "Upload size must be between 1 byte and 15MB" },
+        { status: 400 }
+      );
     }
 
-    const contentType = req.headers.get("content-type") || "image/webp";
     await saveFileBuffer(key, buffer, contentType);
 
     return NextResponse.json({
@@ -61,7 +82,7 @@ export async function PUT(req: NextRequest) {
   } catch (error: any) {
     console.error("Direct upload stream error:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to process upload stream" },
+      { error: "Failed to process upload stream" },
       { status: 500 }
     );
   }

@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
+import { resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role } from "@/lib/constants";
 
 export async function GET(req: NextRequest) {
@@ -9,24 +10,14 @@ export async function GET(req: NextRequest) {
     const auth = await requireAuth([Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN]);
     if ("errorResponse" in auth) return auth.errorResponse;
 
-    let propertyFilter: any = {};
-    if (auth.user.role === Role.PG_OWNER) {
-      const owner = await prisma.ownerProfile.findUnique({
-        where: { userId: auth.user.userId },
+    const scope = await resolveScopedPropertyAccess(auth.user);
+    if ("errorResponse" in scope) {
+      return NextResponse.json({
+        beds: [],
+        stats: { total: 0, occupied: 0, vacant: 0, notice: 0, potentialLoss: 0 },
       });
-      if (owner?.id) {
-        propertyFilter = { ownerId: owner.id };
-      }
-    } else if (auth.user.role === Role.PG_STAFF) {
-      const staff = await prisma.staffProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      if (staff?.propertyId) {
-        propertyFilter = { id: staff.propertyId };
-      } else if (staff?.ownerId) {
-        propertyFilter = { ownerId: staff.ownerId };
-      }
     }
+    const propertyFilter = scope.access.propertyWhere as any;
 
     let properties = await prisma.pGProperty.findMany({
       where: propertyFilter,

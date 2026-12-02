@@ -6,6 +6,7 @@ interface RateBucket {
   resetAt: number;
 }
 
+const MAX_MEMORY_BUCKETS = 5000;
 const memoryBuckets = new Map<string, RateBucket>();
 
 export interface RateLimitResult {
@@ -14,8 +15,20 @@ export interface RateLimitResult {
   resetInSeconds: number;
 }
 
+function pruneMemoryBuckets(now: number): void {
+  if (memoryBuckets.size < MAX_MEMORY_BUCKETS) return;
+  for (const [k, v] of memoryBuckets.entries()) {
+    if (now > v.resetAt) memoryBuckets.delete(k);
+    if (memoryBuckets.size < MAX_MEMORY_BUCKETS * 0.8) break;
+  }
+  if (memoryBuckets.size >= MAX_MEMORY_BUCKETS) {
+    const oldestKey = memoryBuckets.keys().next().value;
+    if (oldestKey) memoryBuckets.delete(oldestKey);
+  }
+}
+
 /**
- * Fixed-window rate limiter using Redis when connected, or an in-memory Map fallback.
+ * Fixed-window rate limiter using Redis when connected, or a bounded in-memory Map fallback.
  */
 export async function checkRateLimit(
   key: string,
@@ -44,6 +57,7 @@ export async function checkRateLimit(
   const now = Date.now();
   const existing = memoryBuckets.get(key);
   if (!existing || now > existing.resetAt) {
+    pruneMemoryBuckets(now);
     memoryBuckets.set(key, { count: 1, resetAt: now + windowSeconds * 1000 });
     return { allowed: true, remaining: maxRequests - 1, resetInSeconds: windowSeconds };
   }
@@ -58,7 +72,7 @@ export async function checkRateLimit(
 }
 
 /**
- * Extract client IP from request headers and apply rate limiting.
+ * Extract client IP from trusted proxy headers and apply rate limiting.
  * Returns null if allowed, or a 429 NextResponse if limit exceeded.
  */
 export async function enforceRateLimit(
@@ -67,8 +81,10 @@ export async function enforceRateLimit(
   maxRequests = 20,
   windowSeconds = 60
 ): Promise<NextResponse | null> {
-  const forwarded = req.headers.get("x-forwarded-for");
-  const ip = forwarded?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "unknown";
+  const vercelIp = req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+  const realIp = req.headers.get("x-real-ip")?.trim();
+  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const ip = vercelIp || realIp || forwarded || "unknown";
   const result = await checkRateLimit(`${scope}:${ip}`, maxRequests, windowSeconds);
 
   if (!result.allowed) {

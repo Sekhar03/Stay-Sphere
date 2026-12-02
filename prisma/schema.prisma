@@ -125,7 +125,7 @@ model PGProperty {
   slug                String    @unique
   name                String
   description         String
-  propertyType        String    @default("PG") // PG | RENTED_ROOM | FLAT | HOSTEL
+  propertyType        String    @default("PG") // PG | FLAT | HOSTEL
   genderPreference    String    // BOYS | GIRLS | COED
   foodOption          String    @default("NONE")
   menuItems           String    @default("{}") // JSON: { breakfast: string[], lunch: string[], dinner: string[], snacks: string[] }

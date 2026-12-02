@@ -10,12 +10,17 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import bcrypt from "bcryptjs";
+import { timingSafeSecretMatch } from "@/lib/auth/rbac";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export async function GET(req: NextRequest) {
-  const secret = req.nextUrl.searchParams.get("secret");
+  const rateLimited = await enforceRateLimit(req, "admin:seed", 5, 60);
+  if (rateLimited) return rateLimited;
+
+  const secret = req.nextUrl.searchParams.get("secret") || req.headers.get("x-seed-secret");
   const expected = process.env.SEED_SECRET;
 
-  if (!expected || secret !== expected) {
+  if (!expected || !timingSafeSecretMatch(secret, expected)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -260,6 +265,6 @@ export async function GET(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("Seed error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: "Seed failed" }, { status: 500 });
   }
 }

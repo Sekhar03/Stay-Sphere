@@ -4,7 +4,7 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { createPaymentOrderSchema } from "@/lib/validators";
 import { createUpiOrder } from "@/lib/payments/upi-gateway";
-import { PaymentStatus, PaymentType } from "@/lib/constants";
+import { PaymentStatus, PaymentType, Role } from "@/lib/constants";
 import { enforceRateLimit } from "@/lib/rateLimit";
 
 export async function POST(req: NextRequest) {
@@ -25,27 +25,45 @@ export async function POST(req: NextRequest) {
     // customer_mobile: passed from client or fallback
     const customerMobile = data.customerMobile || "9999999999";
 
-    // Fulfill Step 14: Enforce payment amount strictly from server DB records
+    if (!data.bookingId && !data.invoiceId && auth.user.role !== Role.SUPER_ADMIN) {
+      return NextResponse.json(
+        { error: "A valid bookingId or invoiceId is required to initiate payment." },
+        { status: 400 }
+      );
+    }
+
+    // Fulfill Step 14: Enforce payment amount & ownership strictly from server DB records
     let verifiedAmount = Number(data.amount);
     if (data.bookingId) {
       const booking = await prisma.booking.findUnique({
         where: { id: data.bookingId },
         include: { room: true },
       });
-      if (booking) {
-        if (data.paymentType === PaymentType.BOOKING_ADVANCE) {
-          verifiedAmount = 2000; // Platform standard advance token
-        } else if (data.paymentType === PaymentType.SECURITY_DEPOSIT) {
-          verifiedAmount = Number(booking.securityDeposit || booking.room?.securityDeposit || data.amount);
-        }
+      if (!booking) {
+        return NextResponse.json({ error: "Booking not found" }, { status: 404 });
+      }
+      if (booking.tenantUserId !== auth.user.userId && auth.user.role !== Role.SUPER_ADMIN) {
+        return NextResponse.json({ error: "Forbidden: Not your booking" }, { status: 403 });
+      }
+      if (data.paymentType === PaymentType.BOOKING_ADVANCE) {
+        verifiedAmount = Number(booking.bookingAmount || 2000);
+      } else if (data.paymentType === PaymentType.SECURITY_DEPOSIT) {
+        verifiedAmount = Number(booking.securityDeposit || booking.room?.securityDeposit || booking.totalPayableNow);
+      } else {
+        verifiedAmount = Number(booking.totalPayableNow || booking.monthlyRent);
       }
     } else if (data.invoiceId) {
       const invoice = await prisma.invoice.findUnique({
         where: { id: data.invoiceId },
+        include: { tenantProfile: { select: { userId: true } } },
       });
-      if (invoice) {
-        verifiedAmount = Number(invoice.totalAmount);
+      if (!invoice) {
+        return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
       }
+      if (invoice.tenantProfile.userId !== auth.user.userId && auth.user.role !== Role.SUPER_ADMIN) {
+        return NextResponse.json({ error: "Forbidden: Not your invoice" }, { status: 403 });
+      }
+      verifiedAmount = Number(invoice.totalAmount);
     }
 
     // Reuse an unexpired PENDING order (< 10 min old) for the same booking/invoice to avoid duplicate orders

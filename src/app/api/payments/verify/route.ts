@@ -2,21 +2,64 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
+import { canManageProperty } from "@/lib/auth/ownership";
 import { getUpiOrder } from "@/lib/payments/upi-gateway";
-import { BedStatus, BookingStatus, PaymentStatus } from "@/lib/constants";
+import { BedStatus, BookingStatus, PaymentStatus, Role } from "@/lib/constants";
 import { sendEmail, getBookingConfirmationTemplate } from "@/lib/email/mailer";
 import { format } from "date-fns";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export async function POST(req: NextRequest) {
   try {
+    const rateLimited = await enforceRateLimit(req, "payments:verify", 20, 60);
+    if (rateLimited) return rateLimited;
+
     const auth = await requireAuth();
     if ("errorResponse" in auth) return auth.errorResponse;
 
     const body = await req.json();
     const { upiOrderReference, bookingId, invoiceId, utr: userEnteredUtr } = body;
 
-    if (!upiOrderReference) {
+    if (!upiOrderReference || typeof upiOrderReference !== "string") {
       return NextResponse.json({ error: "upiOrderReference is required" }, { status: 400 });
+    }
+
+    // Check payment record and authorization BEFORE calling gateway or mutating state
+    const existingPayment = await prisma.payment.findUnique({
+      where: { razorpayOrderId: upiOrderReference },
+      include: {
+        booking: {
+          include: {
+            bed: true,
+            room: true,
+            property: true,
+            tenantUser: { select: { id: true, name: true, email: true, phone: true } },
+          },
+        },
+        invoice: {
+          include: {
+            rentSchedule: true,
+            tenantProfile: { select: { userId: true } },
+          },
+        },
+      },
+    });
+
+    if (!existingPayment) {
+      return NextResponse.json({ error: "Payment record not found" }, { status: 404 });
+    }
+
+    const isOwnerOrAdmin =
+      auth.user.role === Role.SUPER_ADMIN ||
+      (existingPayment.booking?.propertyId
+        ? await canManageProperty(auth.user, existingPayment.booking.propertyId)
+        : false);
+    const isPaymentOwner =
+      existingPayment.booking?.tenantUserId === auth.user.userId ||
+      existingPayment.invoice?.tenantProfile?.userId === auth.user.userId;
+
+    if (!isPaymentOwner && !isOwnerOrAdmin) {
+      return NextResponse.json({ error: "Forbidden: Not authorized for this payment" }, { status: 403 });
     }
 
     // Verify payment status with UPI gateway (mynkdev-21/upi-gateway GET /api/v1/orders/{orderNo})
@@ -40,7 +83,6 @@ export async function POST(req: NextRequest) {
       }
 
       if (status === "review") {
-        // Return 200 so the frontend can read the status field without treating it as an HTTP error
         return NextResponse.json(
           {
             success: false,
@@ -60,30 +102,6 @@ export async function POST(req: NextRequest) {
         },
         { status: 402 }
       );
-    }
-
-    // Check if payment was already verified and settled (idempotency guard)
-    const existingPayment = await prisma.payment.findUnique({
-      where: { razorpayOrderId: upiOrderReference },
-      include: {
-        booking: {
-          include: {
-            bed: true,
-            room: true,
-            property: true,
-            tenantUser: true,
-          },
-        },
-        invoice: {
-          include: {
-            rentSchedule: true,
-          },
-        },
-      },
-    });
-
-    if (!existingPayment) {
-      return NextResponse.json({ error: "Payment record not found" }, { status: 404 });
     }
 
     if (existingPayment.status === PaymentStatus.SUCCESS) {
@@ -128,7 +146,7 @@ export async function POST(req: NextRequest) {
             bed: true,
             room: true,
             property: true,
-            tenantUser: true,
+            tenantUser: { select: { id: true, name: true, email: true, phone: true } },
           },
         });
 
@@ -233,6 +251,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.errors[0]?.message || "Validation error" }, { status: 400 });
     }
     console.error("Payment verification error:", error);
-    return NextResponse.json({ error: error.message || "Failed to verify payment" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to verify payment" }, { status: 500 });
   }
 }

@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
+import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role, RentScheduleStatus, PaymentStatus, PaymentMethod, PaymentType } from "@/lib/constants";
 
 export async function GET(req: NextRequest) {
@@ -9,33 +10,24 @@ export async function GET(req: NextRequest) {
     const auth = await requireAuth([Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN]);
     if ("errorResponse" in auth) return auth.errorResponse;
 
-    let propertyFilter: any = {};
-
-    if (auth.user.role === Role.PG_OWNER) {
-      const owner = await prisma.ownerProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      if (owner?.id) propertyFilter = { ownerId: owner.id };
-    } else if (auth.user.role === Role.PG_STAFF) {
-      const staff = await prisma.staffProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      if (staff?.propertyId) {
-        propertyFilter = { id: staff.propertyId };
-      } else if (staff?.ownerId) {
-        propertyFilter = { ownerId: staff.ownerId };
-      }
+    const scope = await resolveScopedPropertyAccess(auth.user);
+    if ("errorResponse" in scope) {
+      return NextResponse.json({ rentSchedules: [] });
     }
+    const propertyFilter = scope.access.propertyWhere as any;
+    const hasPropertyScope = !scope.access.unrestricted;
 
-    let schedules = await prisma.rentSchedule.findMany({
-      where: Object.keys(propertyFilter).length > 0 ? {
-        tenantProfile: {
-          OR: [
-            { currentBed: { room: { property: propertyFilter } } },
-            { allocations: { some: { bed: { room: { property: propertyFilter } } } } },
-          ],
-        },
-      } : undefined,
+    const schedules = await prisma.rentSchedule.findMany({
+      where: hasPropertyScope
+        ? {
+            tenantProfile: {
+              OR: [
+                { currentBed: { room: { property: propertyFilter } } },
+                { allocations: { some: { bed: { room: { property: propertyFilter } } } } },
+              ],
+            },
+          }
+        : undefined,
       include: {
         tenantProfile: {
           include: {
@@ -57,31 +49,6 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { dueDate: "desc" },
     });
-
-    if (schedules.length === 0 && auth.user.role === Role.SUPER_ADMIN) {
-      schedules = await prisma.rentSchedule.findMany({
-        include: {
-          tenantProfile: {
-            include: {
-              user: { select: { id: true, name: true, email: true, phone: true } },
-              currentBed: {
-                include: {
-                  room: {
-                    include: {
-                      property: { select: { id: true, name: true } },
-                    },
-                  },
-                },
-              },
-            },
-          },
-          invoices: {
-            include: { payments: true },
-          },
-        },
-        orderBy: { dueDate: "desc" },
-      });
-    }
 
     const formattedSchedules = schedules.map((rs) => {
       const bDate = new Date(rs.billingMonth);
@@ -108,17 +75,39 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { rentScheduleId, amount, paymentMethod, referenceNumber, notes } = body;
 
-    if (!rentScheduleId || !amount) {
-      return NextResponse.json({ error: "Rent Schedule ID and amount are required" }, { status: 400 });
+    const parsedAmount = Number(amount);
+    if (!rentScheduleId || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return NextResponse.json({ error: "Rent Schedule ID and a valid positive amount are required" }, { status: 400 });
     }
 
     const schedule = await prisma.rentSchedule.findUnique({
       where: { id: rentScheduleId },
-      include: { tenantProfile: { include: { user: true } } },
+      include: {
+        tenantProfile: {
+          include: {
+            user: { select: { id: true, name: true, email: true } },
+            currentBed: { include: { room: { select: { propertyId: true } } } },
+            allocations: {
+              where: { isActive: true },
+              take: 1,
+              include: { bed: { include: { room: { select: { propertyId: true } } } } },
+            },
+          },
+        },
+      },
     });
 
     if (!schedule) {
       return NextResponse.json({ error: "Rent schedule not found" }, { status: 404 });
+    }
+
+    if (auth.user.role !== Role.SUPER_ADMIN) {
+      const propId =
+        schedule.tenantProfile.currentBed?.room?.propertyId ||
+        schedule.tenantProfile.allocations?.[0]?.bed?.room?.propertyId;
+      if (!propId || !(await canManageProperty(auth.user, propId))) {
+        return NextResponse.json({ error: "Forbidden: Not your tenant's schedule" }, { status: 403 });
+      }
     }
 
     const bDate = new Date(schedule.billingMonth);
@@ -142,8 +131,8 @@ export async function POST(req: NextRequest) {
           invoiceNumber,
           tenantProfileId: schedule.tenantProfileId,
           rentScheduleId: schedule.id,
-          amount: parseFloat(amount),
-          totalAmount: parseFloat(amount),
+          amount: parsedAmount,
+          totalAmount: parsedAmount,
           isPaid: true,
         },
       });
@@ -153,7 +142,7 @@ export async function POST(req: NextRequest) {
       const payment = await tx.payment.create({
         data: {
           invoiceId: invoice.id,
-          amount: parseFloat(amount),
+          amount: parsedAmount,
           paymentType: PaymentType.MONTHLY_RENT,
           paymentMethod: paymentMethod || PaymentMethod.CASH,
           status: PaymentStatus.SUCCESS,
@@ -168,7 +157,7 @@ export async function POST(req: NextRequest) {
           action: "MANUAL_RENT_COLLECTION",
           entityType: "RENT_SCHEDULE",
           entityId: rentScheduleId,
-          metadata: JSON.stringify({ amount, paymentMethod, receiptNumber, notes }),
+          metadata: JSON.stringify({ amount: parsedAmount, paymentMethod, receiptNumber, notes }),
         },
       });
 
@@ -181,6 +170,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     console.error("Record manual payment error:", error);
-    return NextResponse.json({ error: error.message || "Failed to record payment" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to record payment" }, { status: 500 });
   }
 }

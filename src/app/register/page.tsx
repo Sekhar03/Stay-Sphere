@@ -103,7 +103,7 @@ function RegisterForm() {
   // STEP 3 (Owner): Rent Home Property Details, Facilities & Photos
   const [propertyName, setPropertyName] = useState("");
   const [propertyDescription, setPropertyDescription] = useState("");
-  const [propertyType, setPropertyType] = useState<"PG" | "RENTED_ROOM" | "FLAT" | "HOSTEL">("PG");
+  const [propertyType, setPropertyType] = useState<"PG" | "FLAT" | "HOSTEL">("PG");
   const [genderPreference, setGenderPreference] = useState<"BOYS" | "GIRLS" | "COED">("COED");
   const [foodOption, setFoodOption] = useState<"NONE" | "BREAKFAST_ONLY" | "TWO_MEALS" | "THREE_MEALS">("THREE_MEALS");
   const [startingRent, setStartingRent] = useState(8500);
@@ -1104,7 +1104,6 @@ function RegisterForm() {
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900"
                 >
                   <option value="PG">PG (Paying Guest)</option>
-                  <option value="RENTED_ROOM">Rented Room</option>
                   <option value="FLAT">Flat / Apartment</option>
                   <option value="HOSTEL">Hostel</option>
                 </select>

@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
+import { isSafeHttpOrRelativeUrl } from "@/lib/validators";
 
 export async function PATCH(req: NextRequest) {
   try {
@@ -19,6 +20,10 @@ export async function PATCH(req: NextRequest) {
       bankAccountName,
       kycDocUrl,
     } = body;
+
+    if (kycDocUrl && !isSafeHttpOrRelativeUrl(String(kycDocUrl))) {
+      return NextResponse.json({ error: "Invalid KYC document URL" }, { status: 400 });
+    }
 
     const owner = await prisma.ownerProfile.findUnique({
       where: { userId: auth.user.userId },

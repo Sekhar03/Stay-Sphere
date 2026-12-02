@@ -5,9 +5,9 @@ import { cookies } from "next/headers";
 
 // Lazy getter — evaluated per call, not at module load, so Next.js static
 // analysis never throws during `next build` even when JWT_SECRET is absent.
-function getJwtSecret(): string {
+export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
-  if (!secret) {
+  if (!secret || secret.trim().length === 0) {
     if (process.env.NODE_ENV === "production") {
       throw new Error("FATAL: JWT_SECRET environment variable is missing in production.");
     }
@@ -35,16 +35,28 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export async function comparePassword(password: string, hash: string): Promise<boolean> {
+  if (!password || !hash || typeof password !== "string" || typeof hash !== "string") {
+    return false;
+  }
   return bcrypt.compare(password, hash);
 }
 
 export function signToken(payload: JWTPayload, expiresIn: string | number = "7d"): string {
-  return jwt.sign(payload, getJwtSecret(), { expiresIn: expiresIn as any });
+  return jwt.sign(payload, getJwtSecret(), {
+    algorithm: "HS256",
+    expiresIn: expiresIn as jwt.SignOptions["expiresIn"],
+  });
 }
 
 export function verifyToken(token: string): JWTPayload | null {
   try {
-    return jwt.verify(token, getJwtSecret()) as JWTPayload;
+    const decoded = jwt.verify(token, getJwtSecret(), {
+      algorithms: ["HS256"],
+    });
+    if (!decoded || typeof decoded !== "object") return null;
+    const p = decoded as JWTPayload;
+    if (!p.userId || !p.role) return null;
+    return p;
   } catch {
     return null;
   }

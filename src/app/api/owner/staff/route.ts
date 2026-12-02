@@ -84,9 +84,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (typeof password !== "string" || password.length < 8) {
+      return NextResponse.json(
+        { error: "Password must be at least 8 characters long" },
+        { status: 400 }
+      );
+    }
+
+    const normalizedEmail = String(email).toLowerCase().trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return NextResponse.json({ error: "Invalid email address" }, { status: 400 });
+    }
+
+    if (propertyId && auth.user.role !== Role.SUPER_ADMIN) {
+      const prop = await prisma.pGProperty.findUnique({
+        where: { id: propertyId },
+        select: { ownerId: true },
+      });
+      if (!prop || prop.ownerId !== owner.id) {
+        return NextResponse.json({ error: "Forbidden: Invalid propertyId" }, { status: 403 });
+      }
+    }
+
     const existingUser = await prisma.user.findFirst({
       where: {
-        OR: [{ email }, ...(phone ? [{ phone }] : [])],
+        OR: [{ email: normalizedEmail }, ...(phone ? [{ phone }] : [])],
       },
     });
 
@@ -109,8 +131,8 @@ export async function POST(req: NextRequest) {
     const newStaffUser = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
-          name,
-          email,
+          name: String(name).trim(),
+          email: normalizedEmail,
           phone: phone || null,
           passwordHash,
           role: Role.PG_STAFF,
@@ -168,6 +190,6 @@ export async function POST(req: NextRequest) {
     );
   } catch (error: any) {
     console.error("Create staff error:", error);
-    return NextResponse.json({ error: error.message || "Failed to create staff member" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to create staff member" }, { status: 500 });
   }
 }

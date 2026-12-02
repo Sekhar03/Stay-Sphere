@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
+import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { createMaintenanceRequestSchema } from "@/lib/validators";
 import { Role } from "@/lib/constants";
 
@@ -49,12 +50,18 @@ export async function POST(req: NextRequest) {
     }
 
     if (!propId) {
-      const firstProp = await prisma.pGProperty.findFirst();
-      propId = firstProp?.id;
+      return NextResponse.json(
+        { error: "No active stay or property specified for this maintenance ticket" },
+        { status: 400 }
+      );
     }
 
-    if (!propId) {
-      return NextResponse.json({ error: "No active property found for this ticket" }, { status: 400 });
+    const targetProp = await prisma.pGProperty.findUnique({
+      where: { id: propId },
+      select: { id: true },
+    });
+    if (!targetProp) {
+      return NextResponse.json({ error: "Property not found" }, { status: 404 });
     }
 
     const ticketId = `TKT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -162,30 +169,21 @@ export async function GET() {
         },
         orderBy: { createdAt: "desc" },
       });
-    } else if (auth.user.role === Role.PG_OWNER) {
-      const owner = await prisma.ownerProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      const propertyFilter = owner?.id ? { ownerId: owner.id } : undefined;
+    } else if (auth.user.role === Role.PG_OWNER || auth.user.role === Role.PG_STAFF) {
+      const scope = await resolveScopedPropertyAccess(auth.user);
+      if ("errorResponse" in scope) {
+        return NextResponse.json({ tickets: [] });
+      }
       tickets = await prisma.maintenanceRequest.findMany({
-        where: propertyFilter ? { property: propertyFilter } : undefined,
+        where: { property: scope.access.propertyWhere as any },
         include: {
           user: { select: userSelect },
           property: { select: { id: true, name: true } },
         },
         orderBy: { createdAt: "desc" },
       });
-    } else if (auth.user.role === Role.PG_STAFF) {
-      const staff = await prisma.staffProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      const propertyFilter = staff?.propertyId
-        ? { id: staff.propertyId }
-        : staff?.ownerId
-        ? { ownerId: staff.ownerId }
-        : undefined;
+    } else if (auth.user.role === Role.SUPER_ADMIN) {
       tickets = await prisma.maintenanceRequest.findMany({
-        where: propertyFilter ? { property: propertyFilter } : undefined,
         include: {
           user: { select: userSelect },
           property: { select: { id: true, name: true } },
@@ -193,13 +191,7 @@ export async function GET() {
         orderBy: { createdAt: "desc" },
       });
     } else {
-      tickets = await prisma.maintenanceRequest.findMany({
-        include: {
-          user: { select: userSelect },
-          property: { select: { id: true, name: true } },
-        },
-        orderBy: { createdAt: "desc" },
-      });
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const nowMs = Date.now();
@@ -236,10 +228,14 @@ export async function PATCH(req: NextRequest) {
     }
 
     // Map status
-    let normalizedStatus = status.toUpperCase();
+    let normalizedStatus = String(status).toUpperCase().trim();
     if (normalizedStatus === "NEW" || normalizedStatus === "OPEN") normalizedStatus = "OPEN";
     if (normalizedStatus === "IN PROGRESS" || normalizedStatus === "IN_PROGRESS") normalizedStatus = "IN_PROGRESS";
     if (normalizedStatus === "DONE" || normalizedStatus === "RESOLVED") normalizedStatus = "RESOLVED";
+
+    if (!["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"].includes(normalizedStatus)) {
+      return NextResponse.json({ error: "Invalid ticket status" }, { status: 400 });
+    }
 
     // Find ticket by cuid id or public ticketId
     const existing = await prisma.maintenanceRequest.findFirst({
@@ -253,6 +249,10 @@ export async function PATCH(req: NextRequest) {
 
     if (!existing) {
       return NextResponse.json({ error: "Ticket not found" }, { status: 404 });
+    }
+
+    if (!(await canManageProperty(auth.user, existing.propertyId))) {
+      return NextResponse.json({ error: "Forbidden: Not your property ticket" }, { status: 403 });
     }
 
     const updateData: any = { status: normalizedStatus };

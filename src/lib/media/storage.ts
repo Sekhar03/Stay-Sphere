@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import crypto from "crypto";
+import { getJwtSecret } from "@/lib/auth/jwt";
 
 export interface StorageConfig {
   s3Bucket?: string;
@@ -85,6 +86,16 @@ export function getPublicUrl(storageKey: string): string {
   return `/uploads/${storageKey.replace(/^public\//, "")}`;
 }
 
+function resolveSafeLocalPath(storageKey: string): string {
+  const baseDir = path.resolve(LOCAL_STORAGE_DIR);
+  const localRelative = storageKey.replace(/^public\//, "").replace(/^private\//, "private/");
+  const fullPath = path.resolve(baseDir, localRelative);
+  if (fullPath !== baseDir && !fullPath.startsWith(baseDir + path.sep)) {
+    throw new Error("Invalid storageKey: Path traversal attempt detected");
+  }
+  return fullPath;
+}
+
 /**
  * Persists a file buffer to storage (S3 or local disk fallback)
  */
@@ -106,13 +117,7 @@ export async function saveFileBuffer(
   }
 
   // Local fallback: write to disk under public/uploads
-  const localRelative = storageKey.replace(/^public\//, "").replace(/^private\//, "private/");
-  const fullPath = path.resolve(LOCAL_STORAGE_DIR, localRelative);
-
-  // Security guard against Path Traversal (CWE-22)
-  if (!fullPath.startsWith(path.resolve(LOCAL_STORAGE_DIR))) {
-    throw new Error("Invalid storageKey: Path traversal attempt detected");
-  }
+  const fullPath = resolveSafeLocalPath(storageKey);
 
   await ensureDir(path.dirname(fullPath));
   await fs.writeFile(fullPath, buffer);
@@ -125,13 +130,7 @@ export async function saveFileBuffer(
  * Reads a file buffer from storage
  */
 export async function readFileBuffer(storageKey: string): Promise<Buffer> {
-  const localRelative = storageKey.replace(/^public\//, "").replace(/^private\//, "private/");
-  const fullPath = path.resolve(LOCAL_STORAGE_DIR, localRelative);
-
-  if (!fullPath.startsWith(path.resolve(LOCAL_STORAGE_DIR))) {
-    throw new Error("Invalid storageKey: Path traversal attempt detected");
-  }
-
+  const fullPath = resolveSafeLocalPath(storageKey);
   return await fs.readFile(fullPath);
 }
 
@@ -140,13 +139,7 @@ export async function readFileBuffer(storageKey: string): Promise<Buffer> {
  */
 export async function deleteStorageKey(storageKey: string): Promise<void> {
   try {
-    const localRelative = storageKey.replace(/^public\//, "").replace(/^private\//, "private/");
-    const fullPath = path.resolve(LOCAL_STORAGE_DIR, localRelative);
-
-    if (!fullPath.startsWith(path.resolve(LOCAL_STORAGE_DIR))) {
-      throw new Error("Invalid storageKey: Path traversal attempt detected");
-    }
-
+    const fullPath = resolveSafeLocalPath(storageKey);
     await fs.unlink(fullPath);
   } catch (err: any) {
     if (err.code !== "ENOENT") console.warn("[Storage] Failed to delete file:", err);
@@ -205,7 +198,7 @@ export function generateSignedUrl(
   expiresInSeconds: number = 600
 ): string {
   const expires = Math.floor(Date.now() / 1000) + expiresInSeconds;
-  const secret = process.env.JWT_SECRET || "staysphere_media_secret_salt";
+  const secret = getJwtSecret();
   const signature = crypto
     .createHmac("sha256", secret)
     .update(`${storageKey}:${expires}`)
@@ -219,11 +212,15 @@ export function verifySignedUrl(
   expires: number,
   signature: string
 ): boolean {
-  if (Math.floor(Date.now() / 1000) > expires) return false;
-  const secret = process.env.JWT_SECRET || "staysphere_media_secret_salt";
+  if (!Number.isFinite(expires) || Math.floor(Date.now() / 1000) > expires) return false;
+  if (!/^[a-f0-9]{64}$/i.test(signature)) return false;
+  const secret = getJwtSecret();
   const expected = crypto
     .createHmac("sha256", secret)
     .update(`${storageKey}:${expires}`)
     .digest("hex");
-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  const a = Buffer.from(signature, "hex");
+  const b = Buffer.from(expected, "hex");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }

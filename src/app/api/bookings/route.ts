@@ -2,12 +2,23 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
+import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { createBookingSchema } from "@/lib/validators";
 import { BedStatus, BookingStatus, Role } from "@/lib/constants";
 import { releaseExpiredBedHolds } from "@/lib/bookings/bedHoldManager";
+import { enforceRateLimit } from "@/lib/rateLimit";
+
+const ALLOWED_BOOKING_STATUSES = new Set<string>([
+  ...Object.values(BookingStatus),
+  "CHECKED_IN",
+  "NO_SHOW",
+]);
 
 export async function POST(req: NextRequest) {
   try {
+    const rateLimited = await enforceRateLimit(req, "bookings:create", 15, 60);
+    if (rateLimited) return rateLimited;
+
     const auth = await requireAuth();
     if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -51,6 +62,13 @@ export async function POST(req: NextRequest) {
 
     if (!room || !room.isActive) {
       return NextResponse.json({ error: "Selected room is not available" }, { status: 404 });
+    }
+
+    if (
+      auth.user.role !== Role.SUPER_ADMIN &&
+      (!room.property.isPublished || room.property.verificationStatus !== "APPROVED")
+    ) {
+      return NextResponse.json({ error: "Selected property is not open for bookings" }, { status: 403 });
     }
 
     // Atomic transaction with bed locking to prevent race conditions & double bookings
@@ -158,12 +176,13 @@ export async function GET() {
         },
         orderBy: { createdAt: "desc" },
       });
-    } else if (auth.user.role === Role.PG_OWNER) {
-      const owner = await prisma.ownerProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
+    } else if (auth.user.role === Role.PG_OWNER || auth.user.role === Role.PG_STAFF) {
+      const scope = await resolveScopedPropertyAccess(auth.user);
+      if ("errorResponse" in scope) {
+        return NextResponse.json({ bookings: [] });
+      }
       bookings = await prisma.booking.findMany({
-        where: owner?.id ? { property: { ownerId: owner.id } } : undefined,
+        where: { property: scope.access.propertyWhere as any },
         include: {
           tenantUser: { select: { name: true, email: true, phone: true } },
           property: true,
@@ -173,17 +192,8 @@ export async function GET() {
         },
         orderBy: { createdAt: "desc" },
       });
-    } else if (auth.user.role === Role.PG_STAFF) {
-      const staff = await prisma.staffProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      const propertyFilter = staff?.propertyId
-        ? { id: staff.propertyId }
-        : staff?.ownerId
-        ? { ownerId: staff.ownerId }
-        : undefined;
+    } else if (auth.user.role === Role.SUPER_ADMIN) {
       bookings = await prisma.booking.findMany({
-        where: propertyFilter ? { property: propertyFilter } : undefined,
         include: {
           tenantUser: { select: { name: true, email: true, phone: true } },
           property: true,
@@ -194,16 +204,7 @@ export async function GET() {
         orderBy: { createdAt: "desc" },
       });
     } else {
-      bookings = await prisma.booking.findMany({
-        include: {
-          tenantUser: { select: { name: true, email: true, phone: true } },
-          property: true,
-          room: true,
-          bed: true,
-          payments: true,
-        },
-        orderBy: { createdAt: "desc" },
-      });
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     return NextResponse.json({ bookings });
@@ -225,6 +226,10 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "Booking ID and status required" }, { status: 400 });
     }
 
+    if (!ALLOWED_BOOKING_STATUSES.has(status)) {
+      return NextResponse.json({ error: "Invalid booking status" }, { status: 400 });
+    }
+
     const booking = await prisma.booking.findUnique({
       where: { id: bookingId },
       include: { property: true, bed: true },
@@ -235,7 +240,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     // Role-based permission enforcement:
-    // Tenants can only cancel their own bookings (before move-in)
+    // Tenants can only cancel their own uncompleted bookings; owners/staff only their own property bookings
     if (auth.user.role === Role.CUSTOMER_TENANT) {
       if (booking.tenantUserId !== auth.user.userId) {
         return NextResponse.json({ error: "Forbidden: Not your booking" }, { status: 403 });
@@ -243,6 +248,17 @@ export async function PATCH(req: NextRequest) {
       if (status !== "CANCELLED") {
         return NextResponse.json({ error: "Tenants may only request booking cancellation" }, { status: 403 });
       }
+      if (["COMPLETED", "CHECKED_IN", "CANCELLED", "REJECTED"].includes(booking.status)) {
+        return NextResponse.json(
+          { error: `Cannot cancel a booking that is already ${booking.status}` },
+          { status: 400 }
+        );
+      }
+    } else if (!(await canManageProperty(auth.user, booking.propertyId))) {
+      return NextResponse.json(
+        { error: "Forbidden: You do not have permission to update this booking" },
+        { status: 403 }
+      );
     }
 
     const updated = await prisma.$transaction(async (tx) => {

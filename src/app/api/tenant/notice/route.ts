@@ -226,6 +226,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     console.error("Serve notice error:", error);
-    return NextResponse.json({ error: error.message || "Failed to serve notice" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to serve notice" }, { status: 500 });
   }
 }

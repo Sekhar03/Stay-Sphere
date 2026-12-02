@@ -50,9 +50,20 @@ export async function GET(req: NextRequest) {
     // 3. Read buffer
     const fileBuffer = await readFileBuffer(key);
 
+    let detectedType = "image/webp";
+    if (fileBuffer.length >= 5 && fileBuffer.subarray(0, 5).toString("ascii") === "%PDF-") {
+      detectedType = "application/pdf";
+    } else if (fileBuffer.length >= 4 && fileBuffer[0] === 0x89 && fileBuffer[1] === 0x50 && fileBuffer[2] === 0x4e && fileBuffer[3] === 0x47) {
+      detectedType = "image/png";
+    } else if (fileBuffer.length >= 3 && fileBuffer[0] === 0xff && fileBuffer[1] === 0xd8 && fileBuffer[2] === 0xff) {
+      detectedType = "image/jpeg";
+    }
+
     return new NextResponse(new Uint8Array(fileBuffer), {
       headers: {
-        "Content-Type": "image/webp",
+        "Content-Type": detectedType,
+        "Content-Disposition": "inline",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, no-cache, no-store, must-revalidate",
         "Pragma": "no-cache",
         "Expires": "0",

@@ -84,7 +84,10 @@ export async function createUpiOrder(params: {
       expiresAt: d.expires_at ?? null,
     };
   } catch (error) {
-    // Dev fallback when gateway is not running locally
+    if (process.env.NODE_ENV === "production") {
+      throw error;
+    }
+    // Dev/test fallback when gateway is not running locally
     console.warn("[UPI Gateway] Unreachable — returning simulated dev order:", error);
     const devId = `upi_dev_${Date.now()}_${Math.random().toString(36).substring(7)}`;
     return {
@@ -114,8 +117,11 @@ export async function getUpiOrder(orderId: string): Promise<{
   utr: string | null;
   paidAt: string | null;
 }> {
-  // Dev sandbox: always return paid
+  // Dev/test sandbox only: never allow simulated paid orders in production
   if (orderId.startsWith("upi_dev_")) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("Invalid payment reference");
+    }
     return { orderId, status: "paid", utr: `sim_utr_${Date.now()}`, paidAt: new Date().toISOString() };
   }
 
@@ -152,14 +158,20 @@ export async function getUpiOrder(orderId: string): Promise<{
  *   - Timestamp is outside ±5 minute tolerance window (replay attack defence)
  *   - HMAC does not match
  * -------------------------------------------------------------------------- */
-const DEFAULT_WEBHOOK_SECRET = "whsec_staysphere_webhook_secret_key";
+const DEV_FALLBACK_WEBHOOK_SECRET = "whsec_staysphere_webhook_secret_key";
 
 export function verifyUpiWebhookSignature(
   rawBody: string,
   signatureHeader: string | null,
   customSecret?: string
 ): boolean {
-  const secret = customSecret || process.env.UPI_GATEWAY_WEBHOOK_SECRET || DEFAULT_WEBHOOK_SECRET;
+  const configuredSecret = customSecret || process.env.UPI_GATEWAY_WEBHOOK_SECRET;
+  const secret =
+    configuredSecret && configuredSecret.trim().length > 0
+      ? configuredSecret
+      : process.env.NODE_ENV === "production"
+      ? ""
+      : DEV_FALLBACK_WEBHOOK_SECRET;
   if (!secret || !signatureHeader) return false;
 
   // Parse "t=1234567890,v1=abcdef..."

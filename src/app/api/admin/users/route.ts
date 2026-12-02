@@ -83,7 +83,12 @@ export async function PATCH(req: NextRequest) {
 
     const updateData: any = {};
     if (isActive !== undefined) updateData.isActive = Boolean(isActive);
-    if (role) updateData.role = role;
+    if (role !== undefined) {
+      if (!Object.values(Role).includes(role)) {
+        return NextResponse.json({ error: "Invalid role value" }, { status: 400 });
+      }
+      updateData.role = role;
+    }
 
     if (isKycVerified !== undefined) {
       await prisma.ownerProfile.updateMany({
@@ -114,9 +119,8 @@ export async function PATCH(req: NextRequest) {
     // If account was activated, send login details email
     if (isActive === true || isKycVerified === true) {
       try {
-        const protocol = req.headers.get("x-forwarded-proto") || "http";
-        const host = req.headers.get("host") || "localhost:3000";
-        const loginUrl = `${protocol}://${host}/login`;
+        const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
+        const loginUrl = `${appUrl}/login`;
 
         const emailHtml = getAccountApprovalTemplate({
           userName: updated.name,

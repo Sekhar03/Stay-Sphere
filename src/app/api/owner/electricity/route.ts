@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
+import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role } from "@/lib/constants";
 
 // GET /api/owner/electricity - Get all rooms with current active tenants for meter reading
@@ -10,22 +11,11 @@ export async function GET(req: NextRequest) {
     const auth = await requireAuth([Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN]);
     if ("errorResponse" in auth) return auth.errorResponse;
 
-    let propertyFilter: any = {};
-    if (auth.user.role === Role.PG_OWNER) {
-      const owner = await prisma.ownerProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      if (owner?.id) propertyFilter = { ownerId: owner.id };
-    } else if (auth.user.role === Role.PG_STAFF) {
-      const staff = await prisma.staffProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      if (staff?.propertyId) {
-        propertyFilter = { id: staff.propertyId };
-      } else if (staff?.ownerId) {
-        propertyFilter = { ownerId: staff.ownerId };
-      }
+    const scope = await resolveScopedPropertyAccess(auth.user);
+    if ("errorResponse" in scope) {
+      return NextResponse.json({ rooms: [] });
     }
+    const propertyFilter = scope.access.propertyWhere as any;
 
     const properties = await prisma.pGProperty.findMany({
       where: propertyFilter,
@@ -130,18 +120,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Room ID is required" }, { status: 400 });
     }
 
-    const prev = Number(previousReading) || 0;
-    const curr = Number(currentReading) || 0;
+    const prev = Number(previousReading ?? 0);
+    const curr = Number(currentReading ?? 0);
+    const rate = Number(ratePerUnit ?? 10);
 
-    if (curr < prev) {
+    if (!Number.isFinite(prev) || !Number.isFinite(curr) || prev < 0 || curr < prev) {
       return NextResponse.json(
-        { error: "Current reading cannot be lower than previous reading" },
+        { error: "Readings must be non-negative and current reading cannot be lower than previous reading" },
+        { status: 400 }
+      );
+    }
+
+    if (!Number.isFinite(rate) || rate <= 0 || rate > 100) {
+      return NextResponse.json(
+        { error: "Rate per unit must be a positive number up to 100" },
         { status: 400 }
       );
     }
 
     const netUnits = curr - prev;
-    const rate = Number(ratePerUnit) || 10;
     const totalRoomBill = Math.round(netUnits * rate);
 
     const room = await prisma.room.findUnique({
@@ -166,6 +163,10 @@ export async function POST(req: NextRequest) {
 
     if (!room) {
       return NextResponse.json({ error: "Room not found" }, { status: 404 });
+    }
+
+    if (!(await canManageProperty(auth.user, room.property.id))) {
+      return NextResponse.json({ error: "Forbidden: Not your property" }, { status: 403 });
     }
 
     // Collect all active tenants in this room
@@ -292,7 +293,7 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error("Sub-meter bill split error:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to calculate electricity bill split" },
+      { error: "Failed to calculate electricity bill split" },
       { status: 500 }
     );
   }

@@ -7,6 +7,9 @@ export async function POST() {
   res.cookies.set({
     name: TOKEN_COOKIE_NAME,
     value: "",
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
     path: "/",
     expires: new Date(0),
   });

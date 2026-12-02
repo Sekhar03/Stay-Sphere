@@ -44,6 +44,14 @@ export async function createRazorpayOrder(amountInRupees: number, receipt: strin
   }
 }
 
+function safeHexEquals(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 /**
  * Verifies the Razorpay payment signature received from client checkout
  */
@@ -52,7 +60,11 @@ export function verifyRazorpaySignature(
   paymentId: string,
   signature: string
 ): boolean {
-  if (orderId.startsWith("order_dev_") && signature === "simulated_success_signature") {
+  if (
+    process.env.NODE_ENV !== "production" &&
+    orderId.startsWith("order_dev_") &&
+    signature === "simulated_success_signature"
+  ) {
     return true;
   }
 
@@ -61,7 +73,7 @@ export function verifyRazorpaySignature(
     .update(`${orderId}|${paymentId}`)
     .digest("hex");
 
-  return generatedSignature === signature;
+  return safeHexEquals(generatedSignature, signature);
 }
 
 /**
@@ -73,5 +85,5 @@ export function verifyWebhookSignature(rawBody: string, signature: string): bool
     .update(rawBody)
     .digest("hex");
 
-  return expectedSignature === signature;
+  return safeHexEquals(expectedSignature, signature);
 }

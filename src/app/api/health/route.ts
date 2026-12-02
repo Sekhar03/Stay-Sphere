@@ -5,8 +5,8 @@ import { getRedis } from "@/lib/cache/redisCache";
 import { rentReminderQueue } from "@/lib/queue/rentQueue";
 
 export async function GET() {
+  const isProd = process.env.NODE_ENV === "production";
   try {
-    // Dual-DB liveness + latency check (Section 2.10: Excludes 3rd parties so LB does not evict healthy instances)
     const [primaryProbe, secondaryProbe] = await Promise.all([
       probeDatabase("primary"),
       probeDatabase("secondary"),
@@ -20,6 +20,13 @@ export async function GET() {
         ? primaryProbe.latencyMs
         : secondaryProbe.latencyMs;
 
+    const sanitizeProbe = (p: typeof primaryProbe) => ({
+      configured: p.configured,
+      healthy: p.healthy,
+      latencyMs: p.latencyMs,
+      ...(isProd ? {} : { host: p.host, error: p.error }),
+    });
+
     if (!anyDbHealthy) {
       return NextResponse.json(
         {
@@ -27,9 +34,17 @@ export async function GET() {
           service: "StaySphere Platform",
           timestamp: new Date().toISOString(),
           database: "DISCONNECTED",
-          databases: { primary: primaryProbe, secondary: secondaryProbe },
-          failover,
-          error: primaryProbe.error || secondaryProbe.error || "All database nodes unreachable",
+          databases: {
+            primary: sanitizeProbe(primaryProbe),
+            secondary: sanitizeProbe(secondaryProbe),
+          },
+          failover: {
+            activeRole: failover.activeRole,
+            failoverCount: failover.failoverCount,
+          },
+          ...(isProd
+            ? {}
+            : { error: primaryProbe.error || secondaryProbe.error || "All database nodes unreachable" }),
         },
         { status: 503 }
       );
@@ -53,8 +68,8 @@ export async function GET() {
       activeDb: failover.activeRole,
       dbLatencyMs: activeLatencyMs,
       databases: {
-        primary: primaryProbe,
-        secondary: secondaryProbe,
+        primary: sanitizeProbe(primaryProbe),
+        secondary: sanitizeProbe(secondaryProbe),
       },
       failover: {
         activeRole: failover.activeRole,
@@ -63,10 +78,14 @@ export async function GET() {
       },
       redis: redisStatus,
       rentQueue: rentReminderQueue ? "ENABLED" : "IN_MEMORY_FALLBACK",
-      memory: {
-        rssMb: Math.round(memoryUsage.rss / (1024 * 1024)),
-        heapUsedMb: Math.round(memoryUsage.heapUsed / (1024 * 1024)),
-      },
+      ...(isProd
+        ? {}
+        : {
+            memory: {
+              rssMb: Math.round(memoryUsage.rss / (1024 * 1024)),
+              heapUsedMb: Math.round(memoryUsage.heapUsed / (1024 * 1024)),
+            },
+          }),
       version: "1.0.0",
     });
   } catch (error) {
@@ -76,7 +95,7 @@ export async function GET() {
         service: "StaySphere Platform",
         timestamp: new Date().toISOString(),
         database: "DISCONNECTED",
-        error: error instanceof Error ? error.message : "Database probe failed",
+        ...(isProd ? {} : { error: error instanceof Error ? error.message : "Database probe failed" }),
       },
       { status: 503 }
     );

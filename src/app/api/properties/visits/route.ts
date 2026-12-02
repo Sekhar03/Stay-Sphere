@@ -2,6 +2,9 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { getServerSession } from "@/lib/auth/jwt";
+import { requireAuth } from "@/lib/auth/rbac";
+import { resolveScopedPropertyAccess } from "@/lib/auth/ownership";
+import { Role } from "@/lib/constants";
 import { z } from "zod";
 import { enforceRateLimit } from "@/lib/rateLimit";
 
@@ -95,27 +98,37 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
-    const user = await getServerSession();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAuth();
+    if ("errorResponse" in auth) return auth.errorResponse;
+    const user = auth.user;
 
     const { searchParams } = new URL(req.url);
     const propertyId = searchParams.get("propertyId");
 
-    let where: any = {};
+    let where: Record<string, unknown> = {};
 
-    if (user.role === "CUSTOMER_TENANT") {
+    if (user.role === Role.CUSTOMER_TENANT) {
       where.userId = user.userId;
-    } else if (user.role === "PG_OWNER") {
-      const owner = await prisma.ownerProfile.findUnique({
-        where: { userId: user.userId },
-      });
-      if (!owner) {
+    } else if (user.role === Role.PG_OWNER || user.role === Role.PG_STAFF) {
+      const scope = await resolveScopedPropertyAccess(user);
+      if ("errorResponse" in scope) {
         return NextResponse.json({ visits: [] });
       }
-      where.ownerId = owner.id;
+      if (scope.access.staffPropertyId) {
+        if (propertyId && propertyId !== scope.access.staffPropertyId) {
+          return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+        }
+        where.propertyId = scope.access.staffPropertyId;
+      } else if (scope.access.ownerId) {
+        where.ownerId = scope.access.ownerId;
+        if (propertyId) {
+          where.property = { id: propertyId, ownerId: scope.access.ownerId };
+        }
+      }
+    } else if (user.role === Role.SUPER_ADMIN) {
       if (propertyId) where.propertyId = propertyId;
+    } else {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const visits = await prisma.propertyVisit.findMany({

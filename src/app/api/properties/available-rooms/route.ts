@@ -9,14 +9,14 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const city = searchParams.get("city");
-    const propertyType = searchParams.get("propertyType"); // PG | RENTED_ROOM | FLAT | HOSTEL | ALL
+    const propertyType = searchParams.get("propertyType"); // PG | FLAT | HOSTEL | ALL
     const sharingType = searchParams.get("sharingType"); // SINGLE | DOUBLE | TRIPLE | FOUR_PLUS
     const maxRent = searchParams.get("maxRent");
     const hasAttachedBath = searchParams.get("hasAttachedBath");
     const hasAirCondition = searchParams.get("hasAirCondition");
     const search = searchParams.get("search");
-    const page = parseInt(searchParams.get("page") || "1", 10);
-    const limit = parseInt(searchParams.get("limit") || "12", 10);
+    const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
+    const limit = Math.min(24, Math.max(1, parseInt(searchParams.get("limit") || "12", 10) || 12));
 
     const propertyWhere: any = {
       isPublished: true,
@@ -57,7 +57,10 @@ export async function GET(req: NextRequest) {
     }
 
     if (maxRent) {
-      roomWhere.monthlyRent = { lte: parseFloat(maxRent) };
+      const parsedMaxRent = parseFloat(maxRent);
+      if (Number.isFinite(parsedMaxRent) && parsedMaxRent > 0) {
+        roomWhere.monthlyRent = { lte: parsedMaxRent };
+      }
     }
 
     if (hasAttachedBath === "true") {

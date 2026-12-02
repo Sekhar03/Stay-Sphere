@@ -1,20 +1,13 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getServerSession } from "@/lib/auth/jwt";
-import { Role } from "@/lib/constants";
+import { verifyCronOrAdminAuth } from "@/lib/auth/rbac";
 import { deleteStorageKey } from "@/lib/media/storage";
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await getServerSession();
-    if (!session || session.role !== Role.SUPER_ADMIN) {
-      // Allow internal cron jobs with cron secret header
-      const cronSecret = req.headers.get("x-cron-secret");
-      if (cronSecret !== process.env.CRON_SECRET) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-      }
-    }
+    const authError = await verifyCronOrAdminAuth(req);
+    if (authError) return authError;
 
     const now = new Date();
     const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -80,7 +73,7 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error("Media cleanup error:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to execute media cleanup" },
+      { error: "Failed to execute media cleanup" },
       { status: 500 }
     );
   }

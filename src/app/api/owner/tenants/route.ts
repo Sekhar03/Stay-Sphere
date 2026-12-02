@@ -1,41 +1,44 @@
 export const dynamic = 'force-dynamic';
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
+import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role, BedStatus } from "@/lib/constants";
 import { hashPassword } from "@/lib/auth/jwt";
+
+const SAFE_USER_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  phone: true,
+  role: true,
+  isActive: true,
+  avatarUrl: true,
+} as const;
 
 export async function GET(req: NextRequest) {
   try {
     const auth = await requireAuth([Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN]);
     if ("errorResponse" in auth) return auth.errorResponse;
 
-    let propertyFilter: any = {};
-
-    if (auth.user.role === Role.PG_OWNER) {
-      const owner = await prisma.ownerProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      if (owner?.id) propertyFilter = { ownerId: owner.id };
-    } else if (auth.user.role === Role.PG_STAFF) {
-      const staff = await prisma.staffProfile.findUnique({
-        where: { userId: auth.user.userId },
-      });
-      if (staff?.propertyId) {
-        propertyFilter = { id: staff.propertyId };
-      } else if (staff?.ownerId) {
-        propertyFilter = { ownerId: staff.ownerId };
-      }
+    const scope = await resolveScopedPropertyAccess(auth.user);
+    if ("errorResponse" in scope) {
+      return NextResponse.json({ allocations: [], tenants: [] });
     }
+    const propertyFilter = scope.access.propertyWhere as any;
+    const hasPropertyScope = !scope.access.unrestricted;
 
-    let allocations = await prisma.tenantAllocation.findMany({
-      where: Object.keys(propertyFilter).length > 0 ? {
-        bed: {
-          room: {
-            property: propertyFilter,
-          },
-        },
-      } : undefined,
+    const allocations = await prisma.tenantAllocation.findMany({
+      where: hasPropertyScope
+        ? {
+            bed: {
+              room: {
+                property: propertyFilter,
+              },
+            },
+          }
+        : undefined,
       include: {
         tenantProfile: {
           include: {
@@ -55,31 +58,16 @@ export async function GET(req: NextRequest) {
       orderBy: { checkInDate: "desc" },
     });
 
-    // Fallback if empty for super admin
-    if (allocations.length === 0 && auth.user.role === Role.SUPER_ADMIN) {
-      allocations = await prisma.tenantAllocation.findMany({
-        include: {
-          tenantProfile: {
-            include: {
-              user: { select: { id: true, name: true, email: true, phone: true, isActive: true } },
-            },
-          },
-          bed: {
-            include: {
-              room: {
-                include: {
-                  property: { select: { id: true, name: true } },
-                },
-              },
-            },
-          },
-        },
-        orderBy: { checkInDate: "desc" },
-      });
-    }
-
-    // Also get all tenant profiles with currentBed - include all KYC document fields for owner
+    // Scope tenant profiles strictly to properties managed by this owner/staff (or all for SUPER_ADMIN)
     const allProfiles = await prisma.tenantProfile.findMany({
+      where: hasPropertyScope
+        ? {
+            OR: [
+              { currentBed: { room: { property: propertyFilter } } },
+              { allocations: { some: { bed: { room: { property: propertyFilter } } } } },
+            ],
+          }
+        : undefined,
       include: {
         user: { select: { id: true, name: true, email: true, phone: true, avatarUrl: true } },
         currentBed: {
@@ -140,20 +128,52 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const resolvedEmail = email || `${phone.replace(/\D/g, "")}@staysphere.in`;
+    const scope = await resolveScopedPropertyAccess(auth.user);
+    if ("errorResponse" in scope) return scope.errorResponse;
 
-    // 1. Find or create user
+    const resolvedEmail = (email || `${phone.replace(/\D/g, "")}@staysphere.in`).toLowerCase().trim();
+
+    // 1. Find target Bed strictly within caller's managed properties BEFORE creating user
+    const targetBed = await prisma.bed.findFirst({
+      where: {
+        OR: [
+          { id: bedId },
+          { bedNumber: bedId },
+          { bedNumber: bedId.replace(/^Room\s*/i, "").trim() },
+        ],
+        ...(scope.access.unrestricted ? {} : { room: { property: scope.access.propertyWhere as any } }),
+      },
+      include: {
+        room: {
+          include: {
+            property: true,
+          },
+        },
+      },
+    });
+
+    if (!targetBed) {
+      return NextResponse.json({ error: "Selected bed not found in your properties" }, { status: 404 });
+    }
+
+    if (!(await canManageProperty(auth.user, targetBed.room.propertyId))) {
+      return NextResponse.json({ error: "Forbidden: Not your property" }, { status: 403 });
+    }
+
+    // 2. Find or create user (high-entropy random password for owner-onboarded accounts)
     let user = await prisma.user.findFirst({
       where: {
         OR: [
           { email: resolvedEmail },
-          phone ? { phone } : { email: resolvedEmail },
+          ...(phone ? [{ phone }] : []),
         ],
       },
+      select: SAFE_USER_SELECT,
     });
 
     if (!user) {
-      const passwordHash = await hashPassword("StaySphere@2026!");
+      const tempPassword = crypto.randomBytes(12).toString("base64url");
+      const passwordHash = await hashPassword(tempPassword);
       user = await prisma.user.create({
         data: {
           name,
@@ -166,46 +186,18 @@ export async function POST(req: NextRequest) {
           emailVerified: new Date(),
           phoneVerified: phone ? new Date() : null,
         },
+        select: SAFE_USER_SELECT,
       });
     } else {
-      await prisma.user.update({
+      user = await prisma.user.update({
         where: { id: user.id },
         data: {
           name: name || user.name,
           phone: phone || user.phone,
           avatarUrl: photoUrl || user.avatarUrl,
         },
+        select: SAFE_USER_SELECT,
       });
-    }
-
-    // 2. Find target Bed (by ID or bedNumber/code)
-    let targetBed = await prisma.bed.findFirst({
-      where: {
-        OR: [
-          { id: bedId },
-          { bedNumber: bedId },
-          { bedNumber: bedId.replace(/^Room\s*/i, "").trim() },
-        ],
-      },
-      include: {
-        room: {
-          include: {
-            property: true,
-          },
-        },
-      },
-    });
-
-    if (!targetBed) {
-      // Fallback: pick first available bed if any
-      targetBed = await prisma.bed.findFirst({
-        where: { status: BedStatus.AVAILABLE },
-        include: { room: { include: { property: true } } },
-      });
-    }
-
-    if (!targetBed) {
-      return NextResponse.json({ error: "Selected bed not found or no beds available" }, { status: 404 });
     }
 
     // 3. Create or update TenantProfile with KYC and document verification
@@ -248,7 +240,11 @@ export async function POST(req: NextRequest) {
       data: { isActive: false },
     });
 
-    const rentAmt = parseFloat(monthlyRent || targetBed.room.monthlyRent || 7500);
+    const parsedRent = Number(monthlyRent || targetBed.room.monthlyRent || 7500);
+    if (!Number.isFinite(parsedRent) || parsedRent <= 0) {
+      return NextResponse.json({ error: "Monthly rent must be a positive number" }, { status: 400 });
+    }
+    const rentAmt = parsedRent;
     const effectiveCheckIn = checkInDate ? new Date(checkInDate) : new Date();
 
     // 6. Create active TenantAllocation
@@ -334,7 +330,7 @@ export async function POST(req: NextRequest) {
     }, { status: 201 });
   } catch (error: any) {
     console.error("Create tenant onboarding error:", error);
-    return NextResponse.json({ error: error.message || "Failed to onboard tenant" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to onboard tenant" }, { status: 500 });
   }
 }
 
@@ -353,22 +349,63 @@ export async function PATCH(req: NextRequest) {
       notes,
     } = body;
 
-    // Resolve the target tenant profile
-    let targetProfile = null;
-    if (tenantProfileId) {
-      targetProfile = await prisma.tenantProfile.findUnique({
-        where: { id: tenantProfileId },
-        include: { user: true },
-      });
-    } else if (userId) {
-      targetProfile = await prisma.tenantProfile.findUnique({
-        where: { userId },
-        include: { user: true },
-      });
-    }
+    // Resolve the target tenant profile with property relation for authorization
+    const targetProfile = tenantProfileId
+      ? await prisma.tenantProfile.findUnique({
+          where: { id: tenantProfileId },
+          include: {
+            user: { select: SAFE_USER_SELECT },
+            currentBed: { include: { room: { select: { propertyId: true } } } },
+            allocations: {
+              where: { isActive: true },
+              take: 1,
+              include: { bed: { include: { room: { select: { propertyId: true } } } } },
+            },
+          },
+        })
+      : userId
+      ? await prisma.tenantProfile.findUnique({
+          where: { userId },
+          include: {
+            user: { select: SAFE_USER_SELECT },
+            currentBed: { include: { room: { select: { propertyId: true } } } },
+            allocations: {
+              where: { isActive: true },
+              take: 1,
+              include: { bed: { include: { room: { select: { propertyId: true } } } } },
+            },
+          },
+        })
+      : null;
 
     if (!targetProfile) {
       return NextResponse.json({ error: "Tenant profile not found" }, { status: 404 });
+    }
+
+    if (auth.user.role !== Role.SUPER_ADMIN) {
+      const tenantPropId =
+        targetProfile.currentBed?.room?.propertyId ||
+        targetProfile.allocations?.[0]?.bed?.room?.propertyId;
+      let allowed = tenantPropId ? await canManageProperty(auth.user, tenantPropId) : false;
+      if (!allowed) {
+        const scope = await resolveScopedPropertyAccess(auth.user);
+        if (!("errorResponse" in scope)) {
+          const linkedBooking = await prisma.booking.findFirst({
+            where: {
+              tenantUserId: targetProfile.userId,
+              property: scope.access.propertyWhere as any,
+            },
+            select: { id: true },
+          });
+          allowed = Boolean(linkedBooking);
+        }
+      }
+      if (!allowed) {
+        return NextResponse.json(
+          { error: "Forbidden: Tenant is not associated with your property" },
+          { status: 403 }
+        );
+      }
     }
 
     // Determine what we're doing
@@ -391,7 +428,7 @@ export async function PATCH(req: NextRequest) {
         rejectionReason: isRejecting ? (rejectionReason?.trim() ?? null) : null,
       },
       include: {
-        user: true,
+        user: { select: SAFE_USER_SELECT },
         currentBed: { include: { room: true } },
       },
     });
@@ -451,6 +488,6 @@ export async function PATCH(req: NextRequest) {
     });
   } catch (error: any) {
     console.error("KYC approval error:", error);
-    return NextResponse.json({ error: error.message || "Failed to update tenant status" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to update tenant status" }, { status: 500 });
   }
 }

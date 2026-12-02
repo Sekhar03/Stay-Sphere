@@ -1,16 +1,16 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getServerSession } from "@/lib/auth/jwt";
+import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
+import { isSafeHttpOrRelativeUrl } from "@/lib/validators";
 
 // GET /api/user/kyc - get current user's KYC details & verification status
 export async function GET() {
   try {
-    const session = await getServerSession();
-    if (!session) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAuth();
+    if ("errorResponse" in auth) return auth.errorResponse;
+    const session = auth.user;
 
     if (session.role === Role.PG_OWNER) {
       let owner = await prisma.ownerProfile.findUnique({
@@ -115,10 +115,9 @@ export async function GET() {
 // POST /api/user/kyc - submit/update KYC documents for verification
 export async function POST(req: NextRequest) {
   try {
-    const session = await getServerSession();
-    if (!session) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAuth();
+    if ("errorResponse" in auth) return auth.errorResponse;
+    const session = auth.user;
 
     const body = await req.json();
 
@@ -138,6 +137,10 @@ export async function POST(req: NextRequest) {
           { error: "PAN number, bank account number and IFSC code are required for owner verification." },
           { status: 400 }
         );
+      }
+
+      if (kycDocUrl && !isSafeHttpOrRelativeUrl(String(kycDocUrl))) {
+        return NextResponse.json({ error: "Invalid KYC document URL" }, { status: 400 });
       }
 
       let owner = await prisma.ownerProfile.findUnique({
@@ -199,6 +202,10 @@ export async function POST(req: NextRequest) {
           { error: "ID Proof Type (Aadhaar/PAN/Passport) and ID number are required." },
           { status: 400 }
         );
+      }
+
+      if (idProofDocumentUrl && !isSafeHttpOrRelativeUrl(String(idProofDocumentUrl))) {
+        return NextResponse.json({ error: "Invalid ID proof document URL" }, { status: 400 });
       }
 
       let tenant = await prisma.tenantProfile.findUnique({

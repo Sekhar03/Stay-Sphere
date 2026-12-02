@@ -28,7 +28,7 @@ export default function RegisterPropertyPage() {
   // Form state
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [propertyType, setPropertyType] = useState<"PG" | "RENTED_ROOM" | "FLAT" | "HOSTEL">("PG");
+  const [propertyType, setPropertyType] = useState<"PG" | "FLAT" | "HOSTEL">("PG");
   const [genderPreference, setGenderPreference] = useState("COED");
   const [foodOption, setFoodOption] = useState("THREE_MEALS");
   const [noticePeriodDays, setNoticePeriodDays] = useState(30);
@@ -268,10 +268,9 @@ export default function RegisterPropertyPage() {
                   <label className="block font-bold text-slate-700 mb-1.5">
                     Living Space Type *
                   </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     {[
                       { id: "PG", label: "PG Hostel", desc: "Shared rooms, meals, housekeeping" },
-                      { id: "RENTED_ROOM", label: "Private Rented Room", desc: "Independent room with key" },
                       { id: "FLAT", label: "Flat / Apartment", desc: "1BHK, 2BHK, 3BHK flats" },
                       { id: "HOSTEL", label: "Student Hostel", desc: "Near colleges and universities" },
                     ].map((t) => (

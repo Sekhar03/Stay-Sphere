@@ -480,12 +480,11 @@ export default function HomePage() {
           </div>
 
           {/* ── Category tab strip (Booking.com style) ───────────── */}
-          <div className="mt-6 sm:mt-8 flex items-end">
+          <div className="mt-6 sm:mt-8 flex items-end gap-0.5 sm:gap-1 relative z-30 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {(
               [
                 { value: "",            label: "All",     Icon: LayoutGrid },
                 { value: "PG",          label: "PGs",     Icon: Building   },
-                { value: "RENTED_ROOM", label: "Rooms",   Icon: BedDouble  },
                 { value: "FLAT",        label: "Flats",   Icon: Layers     },
                 { value: "HOSTEL",      label: "Hostels", Icon: Users      },
               ] as { value: string; label: string; Icon: React.ElementType }[]
@@ -497,9 +496,9 @@ export default function HomePage() {
                   type="button"
                   onClick={() => setPropertyType(value)}
                   className={[
-                    "relative flex items-center gap-1.5 px-3 sm:px-5 py-2 sm:py-2.5 rounded-t-xl text-xs sm:text-sm font-medium transition-all whitespace-nowrap cursor-pointer",
+                    "relative flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-5 py-2 sm:py-2.5 rounded-t-xl text-[11px] sm:text-sm font-medium transition-all whitespace-nowrap cursor-pointer shrink-0",
                     active
-                      ? "bg-white text-slate-900 shadow-sm"
+                      ? "bg-white text-slate-900 shadow-sm z-30 after:content-[''] after:absolute after:inset-x-0 after:-bottom-[1px] after:h-[2px] after:bg-white"
                       : "bg-white/[0.07] text-slate-300 hover:text-white hover:bg-white/[0.12]",
                   ].join(" ")}
                 >
@@ -515,8 +514,13 @@ export default function HomePage() {
       {/* ═══════════════════════════════════════════════════════════
           SEARCH BAR — flush with active tab, overlaps hero/body seam
           ═══════════════════════════════════════════════════════════ */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-20">
-        <div className="bg-white rounded-b-2xl rounded-tr-2xl p-3 border border-slate-200/90 shadow-xl shadow-slate-900/10">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-20 -mt-16 sm:-mt-24">
+        <div
+          className={[
+            "bg-white p-3 border border-slate-200/90 shadow-xl shadow-slate-900/10",
+            propertyType === "" ? "rounded-b-2xl rounded-tr-2xl" : "rounded-2xl",
+          ].join(" ")}
+        >
 
           {/* Primary filter row */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -632,8 +636,8 @@ export default function HomePage() {
               </label>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="w-44">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <div className="flex-1 min-w-[130px] sm:flex-none sm:w-44">
                 <CustomSelect
                   value={landmarkId}
                   onChange={setLandmarkId}
@@ -645,7 +649,7 @@ export default function HomePage() {
                   ]}
                 />
               </div>
-              <div className="w-40">
+              <div className="flex-1 min-w-[120px] sm:flex-none sm:w-40">
                 <CustomSelect
                   value={sortBy}
                   onChange={setSortBy}
@@ -661,7 +665,7 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  className="flex items-center gap-1 text-slate-500 hover:text-slate-900 text-xs font-medium cursor-pointer py-1 whitespace-nowrap"
+                  className="ml-auto sm:ml-0 flex items-center gap-1 text-slate-500 hover:text-slate-900 text-xs font-medium cursor-pointer py-1 whitespace-nowrap shrink-0"
                 >
                   <RotateCcw className="w-3 h-3" /> Reset
                 </button>
@@ -866,9 +870,7 @@ export default function HomePage() {
                   {/* Badges */}
                   <div className="absolute top-3 left-3 flex items-center gap-1.5 flex-wrap">
                     <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-900/85 text-white border border-white/20 shadow-xs">
-                      {pg.propertyType === "RENTED_ROOM"
-                        ? "Rented Room"
-                        : pg.propertyType === "FLAT"
+                      {pg.propertyType === "FLAT"
                         ? "Flat"
                         : pg.propertyType === "HOSTEL"
                         ? "Hostel"

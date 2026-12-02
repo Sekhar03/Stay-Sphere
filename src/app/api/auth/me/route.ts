@@ -17,6 +17,7 @@ export async function GET() {
       email: true,
       phone: true,
       role: true,
+      isActive: true,
       avatarUrl: true,
       ownerProfile: true,
       staffProfile: {
@@ -56,6 +57,34 @@ export async function GET() {
       },
     },
   });
+
+  if (!user || !user.isActive) {
+    const res = NextResponse.json({ user: null });
+    res.cookies.set({
+      name: TOKEN_COOKIE_NAME,
+      value: "",
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      expires: new Date(0),
+    });
+    return res;
+  }
+
+  if (user.role === "PG_STAFF" && (!user.staffProfile || !user.staffProfile.isActive)) {
+    const res = NextResponse.json({ user: null });
+    res.cookies.set({
+      name: TOKEN_COOKIE_NAME,
+      value: "",
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      expires: new Date(0),
+    });
+    return res;
+  }
 
   return NextResponse.json({ user });
 }

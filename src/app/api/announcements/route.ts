@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
+import { canManageProperty } from "@/lib/auth/ownership";
 import { Role } from "@/lib/constants";
 
 export async function GET(req: NextRequest) {
@@ -69,18 +70,25 @@ export async function GET(req: NextRequest) {
         },
       });
 
-      const propertyId = tenant?.currentBed?.room?.propertyId || tenant?.allocations?.[0]?.bed?.room?.propertyId;
+      const activeProp = tenant?.currentBed?.room?.property || tenant?.allocations?.[0]?.bed?.room?.property;
+      const propertyId = activeProp?.id;
+      const propOwnerId = activeProp?.ownerId;
 
-      announcements = await prisma.announcement.findMany({
-        where: {
-          OR: propertyId ? [{ propertyId }, { propertyId: null }] : [{ propertyId: null }],
-          targetRole: { in: ["ALL", "TENANTS"] },
-        },
-        include: {
-          property: { select: { id: true, name: true } },
-        },
-        orderBy: { createdAt: "desc" },
-      });
+      if (!propertyId || !propOwnerId) {
+        announcements = [];
+      } else {
+        announcements = await prisma.announcement.findMany({
+          where: {
+            ownerId: propOwnerId,
+            OR: [{ propertyId }, { propertyId: null }],
+            targetRole: { in: ["ALL", "TENANTS"] },
+          },
+          include: {
+            property: { select: { id: true, name: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        });
+      }
     }
 
     return NextResponse.json({ announcements });
@@ -123,12 +131,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No owner organization found" }, { status: 400 });
     }
 
+    if (propertyId && !(await canManageProperty(auth.user, propertyId))) {
+      return NextResponse.json({ error: "Forbidden: Not your property" }, { status: 403 });
+    }
+
+    const safePriority = ["NORMAL", "URGENT"].includes(String(priority || "").toUpperCase())
+      ? String(priority).toUpperCase()
+      : "NORMAL";
+    const safeTargetRole = ["ALL", "TENANTS", "STAFF"].includes(String(targetRole || "").toUpperCase())
+      ? String(targetRole).toUpperCase()
+      : "ALL";
+
     const announcement = await prisma.announcement.create({
       data: {
-        title,
-        content,
-        priority: priority || "NORMAL",
-        targetRole: targetRole || "ALL",
+        title: String(title).trim(),
+        content: String(content).trim(),
+        priority: safePriority,
+        targetRole: safeTargetRole,
         propertyId: propertyId || null,
         ownerId,
       },

@@ -2,7 +2,9 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
-import { Role } from "@/lib/constants";
+import { getServerSession } from "@/lib/auth/jwt";
+import { canManageProperty } from "@/lib/auth/ownership";
+import { PropertyVerificationStatus, Role } from "@/lib/constants";
 import { releaseExpiredBedHolds } from "@/lib/bookings/bedHoldManager";
 
 export async function GET(
@@ -22,12 +24,14 @@ export async function GET(
       include: {
         address: true,
         owner: {
-          include: {
+          select: {
+            id: true,
+            companyName: true,
+            isKycVerified: true,
             user: {
               select: {
                 id: true,
                 name: true,
-                email: true,
                 phone: true,
                 avatarUrl: true,
               },
@@ -78,6 +82,15 @@ export async function GET(
       return NextResponse.json({ error: "Property not found" }, { status: 404 });
     }
 
+    // Hide unpublished or unapproved listings from public viewers
+    if (!property.isPublished || property.verificationStatus !== PropertyVerificationStatus.APPROVED) {
+      const session = await getServerSession();
+      const canViewUnpublished = session ? await canManageProperty(session, property.id) : false;
+      if (!canViewUnpublished) {
+        return NextResponse.json({ error: "Property not found" }, { status: 404 });
+      }
+    }
+
     const ratingsCount = property.reviews.length;
     const avgRating =
       ratingsCount > 0
@@ -113,6 +126,15 @@ export async function DELETE(
 
     if (!property) {
       return NextResponse.json({ error: "Property not found" }, { status: 404 });
+    }
+
+    // Hide unpublished or unapproved listings from public viewers
+    if (!property.isPublished || property.verificationStatus !== PropertyVerificationStatus.APPROVED) {
+      const session = await getServerSession();
+      const canViewUnpublished = session ? await canManageProperty(session, property.id) : false;
+      if (!canViewUnpublished) {
+        return NextResponse.json({ error: "Property not found" }, { status: 404 });
+      }
     }
 
     if (auth.user.role !== Role.SUPER_ADMIN && property.owner.userId !== auth.user.userId) {

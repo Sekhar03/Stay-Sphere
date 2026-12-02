@@ -1,19 +1,24 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { getServerSession } from "@/lib/auth/jwt";
-import { Role } from "@/lib/constants";
+import { requireAuth } from "@/lib/auth/rbac";
+import { canManageProperty } from "@/lib/auth/ownership";
 import { buildStorageKey, generateUploadUrl } from "@/lib/media/storage";
-import { MediaKind } from "@/lib/media/compress";
 
 const MAX_PHOTOS_PER_PROPERTY = 30;
+const ALLOWED_PURPOSES = new Set([
+  "PROPERTY_PHOTO",
+  "PANORAMA",
+  "KYC",
+  "TICKET",
+  "PROFILE",
+]);
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await getServerSession();
-    if (!session) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAuth();
+    if ("errorResponse" in auth) return auth.errorResponse;
+    const session = auth.user;
 
     const body = await req.json();
     const {
@@ -29,7 +34,17 @@ export async function POST(req: NextRequest) {
       sortOrder = 0,
     } = body;
 
-    const kind: MediaKind = purpose as MediaKind;
+    if (!ALLOWED_PURPOSES.has(String(purpose))) {
+      return NextResponse.json({ error: "Invalid media purpose" }, { status: 400 });
+    }
+
+    if (propertyId && !(await canManageProperty(session, propertyId))) {
+      return NextResponse.json(
+        { error: "Forbidden: You cannot upload media for this property" },
+        { status: 403 }
+      );
+    }
+
     const visibility = purpose === "KYC" || purpose === "TICKET" ? "PRIVATE" : "PUBLIC";
 
     // 1. Cap checks: Max photos per property
@@ -50,13 +65,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 2. Deduplication check by SHA-256 (Section 5 & 6)
+    // 2. Deduplication check by SHA-256 (only reuse PUBLIC assets or caller's own assets)
     if (sha256) {
       const existingMedia = await prisma.media.findFirst({
         where: {
           sha256,
           status: "READY",
           deletedAt: null,
+          OR: [{ visibility: "PUBLIC" }, { ownerUserId: session.userId }],
         },
       });
 
@@ -160,7 +176,7 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error("Upload URL generation failed:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to initiate upload URL" },
+      { error: "Failed to initiate upload URL" },
       { status: 500 }
     );
   }

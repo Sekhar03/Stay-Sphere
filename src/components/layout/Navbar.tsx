@@ -18,7 +18,6 @@ import {
   ShieldCheck,
   LayoutGrid,
   GraduationCap,
-  DoorClosed,
   ChevronRight,
   ArrowRight,
 } from "lucide-react";
@@ -39,14 +38,6 @@ const SPACE_OPTIONS = [
     Icon: Building2,
     href: "/?propertyType=PG",
     tagline: "Boys, Girls & Coed managed PGs with food & WiFi",
-  },
-  {
-    value: "RENTED_ROOM",
-    label: "Private Rented Rooms",
-    pillLabel: "Private Rented Rooms",
-    Icon: DoorClosed,
-    href: "/?propertyType=RENTED_ROOM",
-    tagline: "Independent single & double rented rooms",
   },
   {
     value: "FLAT",

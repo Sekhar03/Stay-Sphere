@@ -1,5 +1,26 @@
 import { z } from "zod";
 
+/**
+ * Accepts only http(s) URLs or single-leading-slash relative paths.
+ * Explicitly blocks javascript:, data:, vbscript:, file:, and protocol-relative // URLs.
+ */
+export function isSafeHttpOrRelativeUrl(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+export const safeUrlSchema = z
+  .string()
+  .trim()
+  .refine(isSafeHttpOrRelativeUrl, "URL must use https://, http://, or a relative / path");
+
 // SQLite doesn't support Prisma enums, so we define them as string literal unions
 const GenderPreference = { BOYS: "BOYS", GIRLS: "GIRLS", COED: "COED" } as const;
 const FoodOption = { NONE: "NONE", BREAKFAST_ONLY: "BREAKFAST_ONLY", TWO_MEALS: "TWO_MEALS", THREE_MEALS: "THREE_MEALS" } as const;
@@ -19,7 +40,7 @@ export const registerSchema = z.object({
   idProofType: z.string().optional(),
   idProofNumber: z.string().optional(),
   emergencyContact: z.string().optional(),
-  idProofDocumentUrl: z.string().optional(),
+  idProofDocumentUrl: safeUrlSchema.optional().or(z.literal("")),
   tcAccepted: z.boolean().optional(),
   tcVersion: z.string().optional(),
   tcAcceptedAt: z.string().optional(),
@@ -30,12 +51,12 @@ export const registerSchema = z.object({
   bankAccountName: z.string().optional(),
   bankAccountNumber: z.string().optional(),
   bankIfscCode: z.string().optional(),
-  kycDocUrl: z.string().optional(),
+  kycDocUrl: safeUrlSchema.optional().or(z.literal("")),
 
   // Rent home / PG Property Details (during owner signup)
   propertyName: z.string().optional(),
   propertyDescription: z.string().optional(),
-  propertyType: z.enum(["PG", "RENTED_ROOM", "FLAT", "HOSTEL"]).default("PG"),
+  propertyType: z.enum(["PG", "FLAT", "HOSTEL"]).default("PG"),
   genderPreference: z.enum(["BOYS", "GIRLS", "COED"]).default("COED"),
   foodOption: z.enum(["NONE", "BREAKFAST_ONLY", "TWO_MEALS", "THREE_MEALS"]).default("THREE_MEALS"),
   noticePeriodDays: z.number().optional().default(30),
@@ -55,8 +76,8 @@ export const registerSchema = z.object({
   latitude: z.number().optional().default(12.9716),
   longitude: z.number().optional().default(77.5946),
   amenityIds: z.array(z.string()).optional().default([]),
-  images: z.array(z.string()).optional().default([]),
-  propertyDocUrl: z.string().optional(),
+  images: z.array(safeUrlSchema).optional().default([]),
+  propertyDocUrl: safeUrlSchema.optional().or(z.literal("")),
   rooms: z
     .array(
       z.object({
@@ -91,7 +112,7 @@ export const loginSchema = z.object({
 export const createPropertySchema = z.object({
   name: z.string().min(3, "Property name must be at least 3 characters").max(100),
   description: z.string().min(20, "Please provide a detailed description (min 20 characters)"),
-  propertyType: z.enum(["PG", "RENTED_ROOM", "FLAT", "HOSTEL"]).default("PG"),
+  propertyType: z.enum(["PG", "FLAT", "HOSTEL"]).default("PG"),
   genderPreference: z.nativeEnum(GenderPreference),
   foodOption: z.nativeEnum(FoodOption).default(FoodOption.NONE),
   noticePeriodDays: z.number().int().min(0).max(90).default(30),
@@ -115,7 +136,7 @@ export const createPropertySchema = z.object({
     googlePlaceId: z.string().optional(),
   }),
   amenityIds: z.array(z.string()).default([]),
-  images: z.array(z.string().url()).min(1, "At least 1 property photo is required"),
+  images: z.array(safeUrlSchema).min(1, "At least 1 property photo is required"),
 });
 
 // Room and Bed schema
@@ -138,7 +159,7 @@ export const createVirtualTourSchema = z.object({
   roomId: z.string().optional(),
   title: z.string().min(2),
   assetType: z.enum(["PANORAMA_360", "GLTF_3D"]),
-  assetUrl: z.string().url(),
+  assetUrl: safeUrlSchema,
   hotspotsJson: z.any().optional(),
 });
 
@@ -188,7 +209,7 @@ export const createMaintenanceRequestSchema = z.object({
   category: z.nativeEnum(TicketCategory).or(z.string()),
   title: z.string().min(2),
   description: z.string().min(2),
-  photos: z.array(z.string()).default([]),
+  photos: z.array(safeUrlSchema).default([]),
 });
 
 // Review schema
@@ -196,5 +217,5 @@ export const createReviewSchema = z.object({
   propertyId: z.string(),
   rating: z.number().int().min(1).max(5),
   comment: z.string().min(10),
-  photos: z.array(z.string().url()).default([]),
+  photos: z.array(safeUrlSchema).default([]),
 });
