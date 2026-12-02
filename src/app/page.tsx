@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
   MapPin,
@@ -32,12 +33,25 @@ import {
   Map as MapIcon,
   Loader2,
   Navigation,
+  LocateFixed,
 } from "lucide-react";
 import ScheduleVisitModal from "@/components/booking/ScheduleVisitModal";
 import SafeImage from "@/components/ui/SafeImage";
 import CustomSelect from "@/components/ui/CustomSelect";
-import PGMap from "@/components/maps/PGMap";
+import type { GeolocationStatus } from "@/components/maps/MultiPropertyMap";
 import { POPULAR_LANDMARKS, estimateCommute } from "@/lib/maps/landmarks";
+
+const MultiPropertyMap = dynamic(
+  () => import("@/components/maps/MultiPropertyMap"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="w-full h-[360px] lg:h-[62vh] flex items-center justify-center bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-400">
+        Loading interactive map...
+      </div>
+    ),
+  }
+);
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
 import {
   EmptyState,
@@ -177,8 +191,176 @@ export default function HomePage() {
   // View mode: Grid vs Split List + Map
   const [viewMode, setViewMode] = useState<"grid" | "split">("grid");
   const [focusedMapProperty, setFocusedMapProperty] = useState<PGPropertySummary | null>(null);
+  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [locationStatus, setLocationStatus] = useState<GeolocationStatus>("idle");
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [detectedLocationLabel, setDetectedLocationLabel] = useState<string | null>(null);
+  const watchIdRef = useRef<number | null>(null);
   const [landmarkId, setLandmarkId] = useState("");
   const selectedLandmark = POPULAR_LANDMARKS.find((l) => l.id === landmarkId) || null;
+
+  const reverseGeocodeCoords = useCallback(async (lat: number, lng: number) => {
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`,
+        { headers: { Accept: "application/json" } }
+      );
+      if (res.ok) {
+        const geo = await res.json();
+        const addr = geo?.address || {};
+        const area =
+          addr.suburb ||
+          addr.neighbourhood ||
+          addr.city_district ||
+          addr.town ||
+          addr.city ||
+          addr.state_district;
+        const cityName = addr.city || addr.town || addr.state;
+        const label = [area, cityName && cityName !== area ? cityName : null]
+          .filter(Boolean)
+          .join(", ");
+        if (label) setDetectedLocationLabel(label);
+      }
+    } catch {
+      // Silent fallback when reverse geocoding is offline/blocked
+    }
+  }, []);
+
+  const applyResolvedLocation = useCallback(
+    (lat: number, lng: number) => {
+      setUserLocation({ lat, lng });
+      setLocationStatus("granted");
+      setLocationError(null);
+      reverseGeocodeCoords(lat, lng);
+    },
+    [reverseGeocodeCoords]
+  );
+
+  // Stop background geolocation watch on unmount
+  useEffect(() => {
+    return () => {
+      if (
+        watchIdRef.current !== null &&
+        typeof navigator !== "undefined" &&
+        navigator.geolocation
+      ) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+    };
+  }, []);
+
+  const startLiveWatch = useCallback(() => {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.geolocation ||
+      watchIdRef.current !== null
+    ) {
+      return;
+    }
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setLocationStatus("granted");
+        setLocationError(null);
+      },
+      () => {
+        // Ignore transient background watch errors once initial fix succeeded
+      },
+      { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 }
+    );
+  }, []);
+
+  const requestUserLocation = useCallback(() => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setLocationStatus("unavailable");
+      setLocationError("Geolocation is not supported in this browser. Click on the map to pin your location.");
+      return;
+    }
+
+    if (typeof window !== "undefined" && !window.isSecureContext) {
+      setLocationStatus("unavailable");
+      setLocationError("Live GPS requires https:// or http://localhost. Click anywhere on the map to drop your location pin.");
+      return;
+    }
+
+    setLocationStatus("requesting");
+    setLocationError(null);
+
+    const onSuccess = (position: GeolocationPosition) => {
+      applyResolvedLocation(position.coords.latitude, position.coords.longitude);
+      startLiveWatch();
+    };
+
+    const handleFailure = (err: GeolocationPositionError) => {
+      if (err.code === err.PERMISSION_DENIED) {
+        setLocationStatus("denied");
+        setLocationError(
+          "Location is blocked in your browser. Click the site settings icon next to the URL and allow Location, or click on the map to pin your spot."
+        );
+        return;
+      }
+
+      setLocationStatus("unavailable");
+      setLocationError(
+        "Device location service is turned off or unavailable. Turn on Windows Location Services or click anywhere on the map to set your pin."
+      );
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      onSuccess,
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          handleFailure(err);
+          return;
+        }
+        // Fallback to network-assisted / recent OS fix on desktop
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          handleFailure,
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+    );
+  }, [applyResolvedLocation, startLiveWatch]);
+
+  const handleOpenMapView = () => {
+    setViewMode("split");
+    requestUserLocation();
+  };
+
+  const displayedProperties = useMemo(() => {
+    const base = shortlistOnly
+      ? properties.filter((p) => shortlistIds.includes(p.id))
+      : properties;
+
+    if (!userLocation) return base;
+
+    return [...base].sort((a, b) => {
+      const aHasCoords =
+        typeof a.latitude === "number" &&
+        typeof a.longitude === "number" &&
+        (a.latitude !== 0 || a.longitude !== 0);
+      const bHasCoords =
+        typeof b.latitude === "number" &&
+        typeof b.longitude === "number" &&
+        (b.latitude !== 0 || b.longitude !== 0);
+      if (!aHasCoords && !bHasCoords) return 0;
+      if (!aHasCoords) return 1;
+      if (!bHasCoords) return -1;
+
+      const distA = estimateCommute(userLocation.lat, userLocation.lng, a.latitude!, a.longitude!).distanceKm;
+      const distB = estimateCommute(userLocation.lat, userLocation.lng, b.latitude!, b.longitude!).distanceKm;
+      return distA - distB;
+    });
+  }, [properties, shortlistOnly, shortlistIds, userLocation]);
+
+  // Keep focused map pin aligned with nearest stay when location is enabled
+  useEffect(() => {
+    if (viewMode === "split" && userLocation && displayedProperties.length > 0) {
+      setFocusedMapProperty(displayedProperties[0]);
+    }
+  }, [viewMode, userLocation, displayedProperties]);
 
   // Load shortlist from localStorage
   useEffect(() => {
@@ -673,10 +855,20 @@ export default function HomePage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">
-              Available properties {city ? `in ${city}` : "across all locations"}
+              {locationStatus === "granted" && userLocation
+                ? `Stays near you${city ? ` in ${city}` : ""}`
+                : `Available properties ${city ? `in ${city}` : "across all locations"}`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              {loading ? "Loading…" : totalResults > 0 ? `${properties.length} of ${totalResults} verified listings` : "Verified by field inspectors & approved by administrators"}
+              {loading
+                ? "Loading…"
+                : locationStatus === "requesting"
+                ? "Detecting your location to suggest nearest stays…"
+                : locationStatus === "granted" && userLocation
+                ? `${displayedProperties.length} nearest verified listings${detectedLocationLabel ? ` · Detected near ${detectedLocationLabel}` : " sorted by distance"}`
+                : totalResults > 0
+                ? `${properties.length} of ${totalResults} verified listings`
+                : "Verified by field inspectors & approved by administrators"}
             </p>
           </div>
 
@@ -713,7 +905,7 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode("split")}
+                onClick={handleOpenMapView}
                 className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                   viewMode === "split"
                     ? "bg-slate-900 text-white"
@@ -803,22 +995,69 @@ export default function HomePage() {
           />
         ) : (
           <>
+            {/* Split-view location status bar */}
+            {viewMode === "split" && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <div className="flex items-center gap-2 text-slate-600">
+                  <LocateFixed
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      locationStatus === "granted"
+                        ? "text-[#0071e3]"
+                        : locationStatus === "denied"
+                        ? "text-amber-600"
+                        : "text-slate-400"
+                    }`}
+                  />
+                  <span>
+                    {locationStatus === "requesting"
+                      ? "Detecting your original location first to suggest nearest stays..."
+                      : locationStatus === "granted" && userLocation
+                      ? `Live location active${detectedLocationLabel ? ` (${detectedLocationLabel})` : ""} — suggesting ${displayedProperties.length} stays nearest to you`
+                      : locationError
+                      ? locationError
+                      : `Showing ${displayedProperties.length} stays on map — click the map or Use my location to set your live pin`}
+                  </span>
+                </div>
+                {locationStatus !== "granted" && locationStatus !== "requesting" && (
+                  <button
+                    type="button"
+                    onClick={requestUserLocation}
+                    className="text-[11px] font-semibold text-[#0071e3] hover:underline cursor-pointer shrink-0"
+                  >
+                    Retry location
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Split: scrollable list (left) + sticky map (right / top on mobile) */}
             <div className={viewMode === "split" ? "flex flex-col-reverse lg:flex-row gap-4" : ""}>
               {/* Grid / List column */}
-              <div className={viewMode === "split" ? "flex-1 lg:overflow-y-auto lg:max-h-[80vh] lg:pr-1" : ""}>
+              <div className={viewMode === "split" ? "flex-1 lg:overflow-y-auto lg:max-h-[78vh] lg:pr-1" : ""}>
                 <div className={viewMode === "split"
-                  ? "flex flex-col gap-4"
+                  ? "grid grid-cols-1 md:grid-cols-2 gap-4"
                   : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
                 }>
-                  {(shortlistOnly ? properties.filter((p) => shortlistIds.includes(p.id)) : properties).map((pg, index) => (
+                  {displayedProperties.map((pg, index) => {
+                    const isFocusedOnMap = viewMode === "split" && focusedMapProperty?.id === pg.id;
+                    const userDistance =
+                      userLocation && pg.latitude && pg.longitude
+                        ? estimateCommute(userLocation.lat, userLocation.lng, pg.latitude, pg.longitude)
+                        : null;
+                    return (
                     <div
                       key={pg.id}
+                      id={`property-card-${pg.id}`}
                       role="link"
                       tabIndex={0}
-                      className="apple-card overflow-hidden flex flex-col cursor-pointer"
+                      className={`apple-card overflow-hidden flex flex-col cursor-pointer transition-shadow ${
+                        isFocusedOnMap ? "ring-2 ring-[#0071e3] border-[#0071e3]" : ""
+                      }`}
                       style={{
                         animation: `staggerIn 260ms var(--ease-out) ${Math.min(index * 35, 300)}ms both`,
+                      }}
+                      onMouseEnter={() => {
+                        if (viewMode === "split") setFocusedMapProperty(pg);
                       }}
                       onClick={() => {
                         if (viewMode === "split") setFocusedMapProperty(pg);
@@ -832,7 +1071,7 @@ export default function HomePage() {
                       }}
                     >
                 {/* Photo & Badges */}
-                <div className="relative h-52 w-full bg-slate-100 overflow-hidden">
+                <div className={`relative w-full bg-slate-100 overflow-hidden ${viewMode === "split" ? "h-40" : "h-52"}`}>
                   <SafeImage
                     src={
                       pg.featuredImage ||
@@ -920,6 +1159,21 @@ export default function HomePage() {
                         <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
                           {pg.tagline}
                         </p>
+                      )}
+                      {userDistance && (
+                        <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[#0071e3] text-[11px] font-medium">
+                            <LocateFixed className="w-3 h-3 shrink-0" />
+                            <span>
+                              {userDistance.distanceKm} km from you · ~{userDistance.durationMinutes} min
+                            </span>
+                          </span>
+                          {index === 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold">
+                              Nearest stay
+                            </span>
+                          )}
+                        </div>
                       )}
                       {selectedLandmark && pg.latitude && pg.longitude && (() => {
                         const commute = estimateCommute(
@@ -1090,35 +1344,32 @@ export default function HomePage() {
                   </div>
                 </div>
               </div>
-            ))}
+            );
+            })}
                 </div>
               </div>
 
-              {/* Sticky Map panel (split mode only — visible on all viewports) */}
-              {viewMode === "split" && (() => {
-                const activeMapProperty = focusedMapProperty || properties[0] || null;
-                return (
-                  <div className="w-full lg:w-[42%] lg:sticky lg:top-4 self-start rounded-xl overflow-hidden">
-                    {activeMapProperty ? (
-                      <PGMap
-                        latitude={activeMapProperty.latitude}
-                        longitude={activeMapProperty.longitude}
-                        name={activeMapProperty.name}
-                        address={activeMapProperty.addressLine1 || activeMapProperty.locality || activeMapProperty.city}
-                        city={activeMapProperty.city}
-                        heightClass="h-[280px] lg:h-[62vh]"
-                      />
-                    ) : (
-                      <div className="w-full h-[280px] lg:h-[62vh] flex flex-col items-center justify-center bg-slate-50 border border-slate-200 rounded-2xl gap-3">
-                        <MapIcon className="w-10 h-10 text-slate-300" />
-                        <p className="text-xs text-slate-400 text-center max-w-[180px]">
-                          Click a property card to view it on the map
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
+              {/* Sticky Multi-Property Map panel (split mode only — visible on all viewports) */}
+              {viewMode === "split" && (
+                <div className="w-full lg:w-[42%] lg:sticky lg:top-4 self-start rounded-2xl overflow-hidden">
+                  <MultiPropertyMap
+                    properties={displayedProperties}
+                    selectedPropertyId={(focusedMapProperty || displayedProperties[0])?.id}
+                    onSelectProperty={(selected) => {
+                      const matched = displayedProperties.find((item) => item.id === selected.id);
+                      if (matched) setFocusedMapProperty(matched);
+                      document
+                        .getElementById(`property-card-${selected.id}`)
+                        ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                    }}
+                    userLocation={userLocation}
+                    locationStatus={locationStatus}
+                    onRequestLocation={requestUserLocation}
+                    onSetCustomLocation={(lat, lng) => applyResolvedLocation(lat, lng)}
+                    heightClass="h-[340px] lg:h-[66vh]"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Load More button */}

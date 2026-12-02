@@ -19,7 +19,7 @@ const nextConfig: NextConfig = {
       { key: "X-Frame-Options", value: "DENY" },
       { key: "X-XSS-Protection", value: "1; mode=block" },
       { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-      { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+      { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(self)" },
       {
         key: "Content-Security-Policy",
         value: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'",
