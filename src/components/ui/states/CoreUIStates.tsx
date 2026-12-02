@@ -281,16 +281,6 @@ export function LoadingState({
 
   return (
     <div className={`space-y-4 ${className}`} role="status" aria-busy="true" aria-live="polite">
-      <SlowNetworkProgress
-        stageLabel={statusText}
-        progressPercent={progressPercent}
-        elapsedMs={elapsedMs}
-        isSlow={isSlow}
-        onCancel={onCancel}
-        onRetry={onRetry}
-        theme={theme}
-      />
-
       {variant === "cards" && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {items.map((n) => (

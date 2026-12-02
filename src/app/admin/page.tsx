@@ -70,7 +70,6 @@ import {
 import AdminLoginForm from "@/components/admin/AdminLoginForm";
 import LiveSystemDiagram from "@/components/admin/LiveSystemDiagram";
 import { ErrorState, LoadingState } from "@/components/ui/states";
-import { useSlowLoading } from "@/hooks/useNetworkStatus";
 import { toast as sonnerToast } from "sonner";
 import {
   Badge,
@@ -321,7 +320,6 @@ export default function AdminDashboardPage() {
   const [commandIndex, setCommandIndex] = useState(0);
 
   const [opsRunning, setOpsRunning] = useState<string | null>(null);
-  const initialSlowLoad = useSlowLoading(loading && isAdminAuthed === null);
 
   const runOperation = async (opName: string, endpoint: string, successMsg: string) => {
     setOpsRunning(opName);
@@ -3885,15 +3883,7 @@ export default function AdminDashboardPage() {
   if (loading && isAdminAuthed === null) {
     return (
       <div className="min-h-screen bg-[#000000] flex items-center justify-center p-6">
-        <LoadingState
-          theme="dark"
-          variant="panel"
-          statusText={initialSlowLoad.stageLabel}
-          isSlow={initialSlowLoad.isSlow}
-          elapsedMs={initialSlowLoad.elapsedMs}
-          progressPercent={initialSlowLoad.progressPercent}
-          onRetry={() => loadAdminData()}
-        />
+        <LoadingState theme="dark" variant="panel" />
       </div>
     );
   }

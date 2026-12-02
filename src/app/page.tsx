@@ -17,7 +17,6 @@ import {
   RotateCcw,
   Calendar,
   SlidersHorizontal,
-  Check,
   BedDouble,
   Layers,
   Clock,
@@ -39,7 +38,7 @@ import SafeImage from "@/components/ui/SafeImage";
 import CustomSelect from "@/components/ui/CustomSelect";
 import PGMap from "@/components/maps/PGMap";
 import { POPULAR_LANDMARKS, estimateCommute } from "@/lib/maps/landmarks";
-import { useNetworkStatus, useSlowLoading } from "@/hooks/useNetworkStatus";
+import { useNetworkStatus } from "@/hooks/useNetworkStatus";
 import {
   EmptyState,
   ErrorState,
@@ -150,15 +149,6 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const { isOnline } = useNetworkStatus();
-  const slowLoad = useSlowLoading(loading, {
-    thresholdMs: 2500,
-    stages: [
-      "Connecting to StaySphere listings…",
-      "Fetching verified PG & coliving properties…",
-      "Still working — slower network detected…",
-      "Almost ready — preparing property cards…",
-    ],
-  });
   const [city, setCity] = useState("");
   // Raw locality text (what the user is typing)
   const [localityInput, setLocalityInput] = useState("");
@@ -182,6 +172,7 @@ export default function HomePage() {
   const [shortlistIds, setShortlistIds] = useState<string[]>([]);
   const [shortlistOnly, setShortlistOnly] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
+  const [expandedAmenities, setExpandedAmenities] = useState<Record<string, boolean>>({});
 
   // View mode: Grid vs Split List + Map
   const [viewMode, setViewMode] = useState<"grid" | "split">("grid");
@@ -753,19 +744,7 @@ export default function HomePage() {
         )}
 
         {loading ? (
-          <LoadingState
-            variant="cards"
-            count={6}
-            statusText={slowLoad.stageLabel}
-            isSlow={slowLoad.isSlow}
-            elapsedMs={slowLoad.elapsedMs}
-            progressPercent={slowLoad.progressPercent}
-            onRetry={() => fetchProperties(1)}
-            onCancel={() => {
-              abortControllerRef.current?.abort();
-              setLoading(false);
-            }}
-          />
+          <LoadingState variant="cards" count={6} />
         ) : !isOnline && properties.length === 0 ? (
           <OfflineState
             title="You're offline and no cached listings match"
@@ -959,99 +938,115 @@ export default function HomePage() {
                       })()}
                     </div>
 
-                  {/* 1. Verified Facilities & Features (Amenities filled by owner) */}
-                  {pg.amenities && pg.amenities.length > 0 && (
-                    <div className="pt-2 border-t border-slate-100 space-y-1">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                        Verified Facilities &amp; Amenities:
-                      </span>
-                      <div className="flex flex-wrap gap-1">
-                        {pg.amenities.slice(0, 5).map((a, aIdx) => (
-                          <span
-                            key={aIdx}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-medium"
+                  {/* 1. Facilities & Amenities (clean bullet list with working expand/collapse) */}
+                  {pg.amenities && pg.amenities.length > 0 && (() => {
+                    const isExpanded = Boolean(expandedAmenities[pg.id]);
+                    const visibleAmenities = isExpanded ? pg.amenities : pg.amenities.slice(0, 4);
+                    const remainingCount = pg.amenities.length - 4;
+                    return (
+                      <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
+                        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                          {visibleAmenities.map((a, aIdx) => {
+                            const cleanLabel = a.name.replace(/\s*\([^)]*\)/g, "").trim();
+                            return (
+                              <li key={aIdx} title={a.name} className="flex items-start gap-1.5 min-w-0">
+                                <span className="mt-1.5 w-1 h-1 rounded-full bg-slate-400 shrink-0" aria-hidden="true" />
+                                <span className="leading-snug text-slate-700">{cleanLabel}</span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        {remainingCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedAmenities((prev) => ({ ...prev, [pg.id]: !isExpanded }));
+                            }}
+                            className="text-[11px] font-medium text-[#0071e3] hover:text-[#005bb5] hover:underline cursor-pointer inline-flex items-center"
                           >
-                            <Check className="w-3 h-3 text-emerald-600 shrink-0" />
-                            <span className="truncate max-w-[130px]">{a.name}</span>
-                          </span>
-                        ))}
-                        {pg.amenities.length > 5 && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold border border-slate-200">
-                            +{pg.amenities.length - 5} more
-                          </span>
+                            {isExpanded ? "Show less" : `+${remainingCount} more`}
+                          </button>
                         )}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
-                  {/* 2. Room & Bed Configuration (Filled during signup) */}
-                  {pg.rooms && pg.rooms.length > 0 && (
-                    <div className="p-2.5 rounded-lg bg-indigo-50/60 border border-indigo-100 space-y-1.5 text-[11px]">
-                      <div className="flex items-center justify-between font-semibold text-slate-800">
-                        <span className="flex items-center gap-1.5 text-indigo-800">
-                          <BedDouble className="w-3.5 h-3.5 text-indigo-600" />
-                          <span>
-                            {Array.from(new Set(pg.rooms.map((r: any) => titleCase(r.sharingType)))).join(", ")} Sharing
-                          </span>
-                        </span>
-                        <span className="text-slate-500 font-normal text-[10px]">
-                          {pg.rooms.length} room{pg.rooms.length !== 1 ? "s" : ""}
-                          {(() => {
-                            const floors = Array.from(new Set(pg.rooms.map((r: any) => r.floorNumber))).sort();
-                            if (floors.length === 0) return "";
-                            return ` · ${floors.map((f: any) => f === 0 ? "Ground Floor" : `Floor ${f}`).join(", ")}`;
-                          })()}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-1 text-[10px]">
-                        {pg.rooms.some((r: any) => r.hasAttachedBath) && (
-                          <span className="px-1.5 py-0.5 rounded bg-white text-teal-700 border border-teal-200 font-medium">
-                            Attached Bath
-                          </span>
-                        )}
-                        {pg.rooms.some((r: any) => r.hasBalcony) && (
-                          <span className="px-1.5 py-0.5 rounded bg-white text-sky-700 border border-sky-200 font-medium">
-                            Balcony
-                          </span>
-                        )}
-                        {pg.rooms.some((r: any) => r.hasAirCondition) && (
-                          <span className="px-1.5 py-0.5 rounded bg-white text-blue-700 border border-blue-200 font-medium">
-                            AC Room
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )}
+                  {/* 2. Stay & Dining Specs (clean unified card block) */}
+                  {((pg.rooms && pg.rooms.length > 0) || pg.foodIncluded) && (
+                    <div className="rounded-xl bg-slate-50/90 border border-slate-200/80 divide-y divide-slate-200/70 text-[11px]">
+                      {pg.rooms && pg.rooms.length > 0 && (
+                        <div className="px-3 py-2 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 font-semibold text-slate-800">
+                              <BedDouble className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <span>
+                                {Array.from(new Set(pg.rooms.map((r: any) => titleCase(r.sharingType)))).join(", ")} Sharing
+                              </span>
+                            </span>
+                            <span className="text-slate-500 font-medium text-[11px] tabular-nums shrink-0">
+                              {pg.rooms.length} room{pg.rooms.length !== 1 ? "s" : ""}
+                              {(() => {
+                                const floors = Array.from(new Set(pg.rooms.map((r: any) => r.floorNumber))).sort();
+                                if (floors.length === 0) return "";
+                                return ` · ${floors.map((f: any) => f === 0 ? "Ground" : `Floor ${f}`).join(", ")}`;
+                              })()}
+                            </span>
+                          </div>
+                          {(pg.rooms.some((r: any) => r.hasAttachedBath) ||
+                            pg.rooms.some((r: any) => r.hasBalcony) ||
+                            pg.rooms.some((r: any) => r.hasAirCondition)) && (
+                            <div className="flex flex-wrap gap-1.5 text-[10px] text-slate-600">
+                              {pg.rooms.some((r: any) => r.hasAttachedBath) && (
+                                <span className="px-1.5 py-0.5 rounded-[5px] bg-white border border-slate-200/90 font-medium">
+                                  Attached Bath
+                                </span>
+                              )}
+                              {pg.rooms.some((r: any) => r.hasBalcony) && (
+                                <span className="px-1.5 py-0.5 rounded-[5px] bg-white border border-slate-200/90 font-medium">
+                                  Balcony
+                                </span>
+                              )}
+                              {pg.rooms.some((r: any) => r.hasAirCondition) && (
+                                <span className="px-1.5 py-0.5 rounded-[5px] bg-white border border-slate-200/90 font-medium">
+                                  AC Room
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
-                  {/* 3. Food Facility & Daily Dining Menu (Filled during signup) */}
-                  {pg.foodIncluded && (
-                    <div className="flex items-center justify-between p-2 rounded-lg bg-amber-50/70 border border-amber-200 text-xs">
-                      <div className="flex items-center gap-1.5 text-amber-900 font-semibold text-[11px]">
-                        <Utensils className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                        <span>{titleCase(pg.foodOption || "THREE_MEALS")}</span>
-                      </div>
-                      {Object.keys(pg.menuItems || {}).some(
-                        (k) => Array.isArray((pg.menuItems as any)[k]) && (pg.menuItems as any)[k].length > 0
-                      ) && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedMenuProperty(pg);
-                          }}
-                          className="text-[10px] font-bold text-amber-800 hover:text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 px-2 py-0.5 rounded transition-colors cursor-pointer"
-                        >
-                          View Menu
-                        </button>
+                      {pg.foodIncluded && (
+                        <div className="px-3 py-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-slate-700 font-medium">
+                            <Utensils className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <span>Meals: <strong className="font-semibold text-slate-900">{titleCase(pg.foodOption || "THREE_MEALS")}</strong></span>
+                          </div>
+                          {Object.keys(pg.menuItems || {}).some(
+                            (k) => Array.isArray((pg.menuItems as any)[k]) && (pg.menuItems as any)[k].length > 0
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedMenuProperty(pg);
+                              }}
+                              className="text-[11px] font-semibold text-[#0071e3] hover:text-[#005bb5] hover:underline transition-colors cursor-pointer shrink-0"
+                            >
+                              View menu
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
 
-                  {/* 4. Commercial Terms */}
-                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
-                    <span>Deposit: <strong className="text-slate-700">₹{pg.securityDeposit.toLocaleString("en-IN")}</strong></span>
-                    <span>Notice: <strong className="text-slate-700">{pg.noticePeriodDays || 30} Days</strong></span>
-                    {pg.gateClosingTime && <span>Gate: <strong className="text-slate-700">{pg.gateClosingTime}</strong></span>}
+                  {/* 3. Commercial Terms */}
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                    <span>Deposit <strong className="font-semibold text-slate-700 tabular-nums">₹{pg.securityDeposit.toLocaleString("en-IN")}</strong></span>
+                    <span>Notice <strong className="font-semibold text-slate-700">{pg.noticePeriodDays || 30}d</strong></span>
+                    {pg.gateClosingTime && <span>Gate <strong className="font-semibold text-slate-700">{pg.gateClosingTime}</strong></span>}
                   </div>
 
                   {/* Pricing and Action */}

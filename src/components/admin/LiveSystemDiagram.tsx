@@ -23,7 +23,6 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
-import { useSlowLoading } from "@/hooks/useNetworkStatus";
 import { ErrorState, LoadingState, PermissionDeniedState } from "@/components/ui/states";
 import type { NodeHealthStatus, ServiceNodeHealth } from "@/app/api/admin/system-health/route";
 
@@ -188,8 +187,6 @@ export default function LiveSystemDiagram() {
   const [autoPoll, setAutoPoll] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const slowLoad = useSlowLoading(loading && !data);
-
   const fetchHealth = useCallback(async () => {
     try {
       setError(null);
@@ -224,15 +221,7 @@ export default function LiveSystemDiagram() {
   );
 
   if (loading && !data) return (
-    <LoadingState
-      theme="dark"
-      variant="panel"
-      statusText={slowLoad.stageLabel}
-      isSlow={slowLoad.isSlow}
-      elapsedMs={slowLoad.elapsedMs}
-      progressPercent={slowLoad.progressPercent}
-      onRetry={fetchHealth}
-    />
+    <LoadingState theme="dark" variant="panel" />
   );
 
   if (error && !data) return (
