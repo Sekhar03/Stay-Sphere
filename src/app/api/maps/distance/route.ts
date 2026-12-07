@@ -2,9 +2,13 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import { calculateDistanceSchema } from "@/lib/validators";
 import { calculateRouteDistance } from "@/lib/maps/googleMaps";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export async function POST(req: NextRequest) {
   try {
+    const rateLimited = await enforceRateLimit(req, "maps:distance", 40, 60);
+    if (rateLimited) return rateLimited;
+
     const body = await req.json();
     const data = calculateDistanceSchema.parse(body);
 

@@ -8,6 +8,7 @@ import { BedStatus, BookingStatus, PaymentStatus, Role } from "@/lib/constants";
 import { sendEmail, getBookingConfirmationTemplate } from "@/lib/email/mailer";
 import { format } from "date-fns";
 import { enforceRateLimit } from "@/lib/rateLimit";
+import { generateSecureReference } from "@/lib/billing/split";
 
 export async function POST(req: NextRequest) {
   try {
@@ -181,7 +182,7 @@ export async function POST(req: NextRequest) {
             });
 
             // Generate initial confirmed Invoice
-            const invoiceNumber = `INV-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
+            const invoiceNumber = generateSecureReference(`INV-${new Date().getFullYear()}`, 4);
             await tx.invoice.create({
               data: {
                 invoiceNumber,

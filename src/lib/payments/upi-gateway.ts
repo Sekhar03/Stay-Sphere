@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { paymentCircuitBreaker } from "@/lib/circuitBreaker";
 
 const UPI_GATEWAY_URL = process.env.UPI_GATEWAY_URL || "http://localhost:8000";
 const UPI_GATEWAY_API_KEY = process.env.UPI_GATEWAY_API_KEY || "";
@@ -52,29 +53,33 @@ export async function createUpiOrder(params: {
   expiresAt: string | null;
 }> {
   try {
-    const res = await fetch(`${UPI_GATEWAY_URL}/api/v1/orders`, {
-      method: "POST",
-      headers: gatewayHeaders(),
-      body: JSON.stringify({
-        amount: params.amount,
-        client_order_id: params.clientOrderId,
-        customer_name: params.customerName,
-        customer_email: params.customerEmail,
-        customer_mobile: params.customerMobile,
-        note: params.note,
-        redirect_url: params.redirectUrl,
-      }),
+    const d = await paymentCircuitBreaker.execute(async () => {
+      const res = await fetch(`${UPI_GATEWAY_URL}/api/v1/orders`, {
+        method: "POST",
+        headers: gatewayHeaders(),
+        signal: AbortSignal.timeout(7000),
+        body: JSON.stringify({
+          amount: params.amount,
+          client_order_id: params.clientOrderId,
+          customer_name: params.customerName,
+          customer_email: params.customerEmail,
+          customer_mobile: params.customerMobile,
+          note: params.note,
+          redirect_url: params.redirectUrl,
+        }),
+      });
+
+      const json = await res.json();
+
+      if (!res.ok || !json.success) {
+        throw new Error(
+          json.message || (json.errors ? JSON.stringify(json.errors) : `Gateway error ${res.status}`)
+        );
+      }
+
+      return json.data;
     });
 
-    const json = await res.json();
-
-    if (!res.ok || !json.success) {
-      throw new Error(
-        json.message || (json.errors ? JSON.stringify(json.errors) : `Gateway error ${res.status}`)
-      );
-    }
-
-    const d = json.data;
     return {
       orderId: d.order_id,
       clientOrderId: d.client_order_id,
@@ -125,18 +130,22 @@ export async function getUpiOrder(orderId: string): Promise<{
     return { orderId, status: "paid", utr: `sim_utr_${Date.now()}`, paidAt: new Date().toISOString() };
   }
 
-  const res = await fetch(`${UPI_GATEWAY_URL}/api/v1/orders/${encodeURIComponent(orderId)}`, {
-    method: "GET",
-    headers: gatewayHeaders(),
+  const d = await paymentCircuitBreaker.execute(async () => {
+    const res = await fetch(`${UPI_GATEWAY_URL}/api/v1/orders/${encodeURIComponent(orderId)}`, {
+      method: "GET",
+      headers: gatewayHeaders(),
+      signal: AbortSignal.timeout(7000),
+    });
+
+    const json = await res.json();
+
+    if (!res.ok || !json.success) {
+      throw new Error(json.message || `Failed to fetch order: ${res.status}`);
+    }
+
+    return json.data;
   });
 
-  const json = await res.json();
-
-  if (!res.ok || !json.success) {
-    throw new Error(json.message || `Failed to fetch order: ${res.status}`);
-  }
-
-  const d = json.data;
   return {
     orderId: d.order_id,
     status: d.status as "pending" | "paid" | "expired" | "review" | "failed",

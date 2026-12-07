@@ -100,11 +100,30 @@ export default function MultiPropertyMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const propertyMarkersRef = useRef<Map<string, L.Marker>>(new Map());
+  const routeCacheRef = useRef<
+    Map<
+      string,
+      {
+        distanceKm: number;
+        durationMinutes: number;
+        source: string;
+        polyline: [number, number][];
+      }
+    >
+  >(new Map());
   const lastBoundsKeyRef = useRef<string>("");
   const lastFittedCoordsRef = useRef<{ lat: number; lng: number; source?: string } | null>(null);
   const selectedIdRef = useRef<string | null>(null);
+  const prevSelectedIdRef = useRef<string | null>(null);
   const [pickMode, setPickMode] = useState(false);
+  const [activeRoute, setActiveRoute] = useState<{
+    distanceKm: number;
+    durationMinutes: number;
+    source: string;
+    polyline: [number, number][];
+  } | null>(null);
   const pickModeRef = useRef(false);
   pickModeRef.current = pickMode;
   const onSelectRef = useRef(onSelectProperty);
@@ -120,13 +139,18 @@ export default function MultiPropertyMap({
     [properties]
   );
 
+  const mappableById = useMemo(
+    () => new Map(mappableProperties.map((p) => [p.id, p])),
+    [mappableProperties]
+  );
+
   const selectedProperty = useMemo(
     () =>
-      mappableProperties.find((p) => p.id === selectedPropertyId) ||
+      (selectedPropertyId ? mappableById.get(selectedPropertyId) : undefined) ||
       mappableProperties[0] ||
       properties[0] ||
       null,
-    [mappableProperties, properties, selectedPropertyId]
+    [mappableById, mappableProperties, properties, selectedPropertyId]
   );
   selectedIdRef.current = selectedProperty?.id ?? null;
 
@@ -178,8 +202,10 @@ export default function MultiPropertyMap({
       }).addTo(map);
     });
 
+    const routeLayer = L.layerGroup().addTo(map);
     const layerGroup = L.layerGroup().addTo(map);
     mapRef.current = map;
+    routeLayerRef.current = routeLayer;
     markersLayerRef.current = layerGroup;
 
     // Only drop manual pin when the user explicitly toggles Adjust pin mode
@@ -202,6 +228,7 @@ export default function MultiPropertyMap({
       observer?.disconnect();
       map.remove();
       mapRef.current = null;
+      routeLayerRef.current = null;
       markersLayerRef.current = null;
     };
   }, []);
@@ -277,8 +304,9 @@ export default function MultiPropertyMap({
     });
 
     // Include user location in bounds if reasonably nearby (<= 150km from nearest stay)
+    let nearestStayKm = Infinity;
     if (userLocation && boundsPoints.length > 0) {
-      const nearestStayKm = Math.min(
+      nearestStayKm = Math.min(
         ...mappableProperties.map((pg) =>
           estimateCommute(
             userLocation.lat,
@@ -324,27 +352,15 @@ export default function MultiPropertyMap({
         // Show the user's detected original location pin first
         map.setView([userLocation.lat, userLocation.lng], 14, { animate: true });
 
-        if (mappableProperties.length > 0 && userLocation.source !== "manual") {
-          const nearestStayKm = Math.min(
-            ...mappableProperties.map((pg) =>
-              estimateCommute(
-                userLocation.lat,
-                userLocation.lng,
-                pg.latitude!,
-                pg.longitude!
-              ).distanceKm
-            )
-          );
-          if (nearestStayKm <= 150) {
-            const combined = L.latLngBounds(boundsPoints);
-            fitTimer = window.setTimeout(() => {
-              map.fitBounds(combined, {
-                padding: [42, 42],
-                maxZoom: 14,
-                animate: true,
-              });
-            }, 550);
-          }
+        if (mappableProperties.length > 0 && userLocation.source !== "manual" && nearestStayKm <= 150) {
+          const combined = L.latLngBounds(boundsPoints);
+          fitTimer = window.setTimeout(() => {
+            map.fitBounds(combined, {
+              padding: [42, 42],
+              maxZoom: 14,
+              animate: true,
+            });
+          }, 550);
         }
       } else if (boundsPoints.length === 1) {
         map.setView(boundsPoints[0], 14, { animate: true });
@@ -362,20 +378,114 @@ export default function MultiPropertyMap({
     };
   }, [mappableProperties, userLocation]);
 
-  // Smoothly update selected pin styling without re-fitting map zoom
+  // O(1) selected pin update (only previous + current selected markers)
   useEffect(() => {
-    mappableProperties.forEach((pg) => {
-      const marker = propertyMarkersRef.current.get(pg.id);
-      if (!marker) return;
-      const isSelected = selectedProperty?.id === pg.id;
-      marker.setIcon(createPriceIcon(pg.startingPrice, isSelected));
-      marker.setZIndexOffset(isSelected ? 800 : 200);
-    });
-  }, [mappableProperties, selectedProperty?.id]);
+    const prevId = prevSelectedIdRef.current;
+    const nextId = selectedProperty?.id ?? null;
+
+    if (prevId && prevId !== nextId) {
+      const prevPg = mappableById.get(prevId);
+      const prevMarker = propertyMarkersRef.current.get(prevId);
+      if (prevPg && prevMarker) {
+        prevMarker.setIcon(createPriceIcon(prevPg.startingPrice, false));
+        prevMarker.setZIndexOffset(200);
+      }
+    }
+
+    if (nextId) {
+      const nextPg = mappableById.get(nextId);
+      const nextMarker = propertyMarkersRef.current.get(nextId);
+      if (nextPg && nextMarker) {
+        nextMarker.setIcon(createPriceIcon(nextPg.startingPrice, true));
+        nextMarker.setZIndexOffset(800);
+      }
+    }
+
+    prevSelectedIdRef.current = nextId;
+  }, [mappableById, selectedProperty?.id]);
+
+  // Draw real shortest-path road route polyline between userLocation and selectedProperty
+  useEffect(() => {
+    const routeLayer = routeLayerRef.current;
+    if (!routeLayer) return;
+    routeLayer.clearLayers();
+
+    if (
+      !userLocation ||
+      !selectedProperty ||
+      !hasValidCoords(selectedProperty.latitude, selectedProperty.longitude)
+    ) {
+      setActiveRoute(null);
+      return;
+    }
+
+    const drawPolyline = (pts: [number, number][]) => {
+      routeLayer.clearLayers();
+      if (pts.length < 2) return;
+      L.polyline(pts, {
+        color: "#0071e3",
+        weight: 4,
+        opacity: 0.85,
+        lineJoin: "round",
+        lineCap: "round",
+      }).addTo(routeLayer);
+    };
+
+    // Immediate local A* road-graph preview while OSRM/Google Maps street route resolves
+    if (selectedDistance?.polyline && selectedDistance.polyline.length >= 2) {
+      drawPolyline(selectedDistance.polyline);
+    }
+
+    const cacheKey = `${userLocation.lat.toFixed(3)},${userLocation.lng.toFixed(3)}->${selectedProperty.id}`;
+    const cached = routeCacheRef.current.get(cacheKey);
+    if (cached) {
+      setActiveRoute(cached);
+      drawPolyline(cached.polyline);
+      return;
+    }
+
+    const controller = new AbortController();
+    fetch("/api/maps/distance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        originLat: userLocation.lat,
+        originLng: userLocation.lng,
+        destLat: selectedProperty.latitude!,
+        destLng: selectedProperty.longitude!,
+        mode: "driving",
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (!res?.success || !res?.data) return;
+        const routeInfo = {
+          distanceKm: Number(res.data.distanceKm),
+          durationMinutes: Number(res.data.durationMinutes),
+          source: String(res.data.source || "ASTAR_ROAD_GRAPH"),
+          polyline: Array.isArray(res.data.polyline) ? res.data.polyline : [],
+        };
+        routeCacheRef.current.set(cacheKey, routeInfo);
+        if (routeCacheRef.current.size > 80) {
+          const oldest = routeCacheRef.current.keys().next().value;
+          if (oldest) routeCacheRef.current.delete(oldest);
+        }
+        setActiveRoute(routeInfo);
+        drawPolyline(routeInfo.polyline);
+      })
+      .catch(() => {
+        // Keep A* road-graph polyline silently if aborted or offline
+      });
+
+    return () => controller.abort();
+  }, [userLocation, selectedProperty, selectedDistance]);
 
   const directionsHref =
     selectedProperty && hasValidCoords(selectedProperty.latitude, selectedProperty.longitude)
-      ? `https://www.google.com/maps/dir/?api=1&destination=${selectedProperty.latitude},${selectedProperty.longitude}`
+      ? userLocation
+        ? `https://www.google.com/maps/dir/?api=1&origin=${userLocation.lat},${userLocation.lng}&destination=${selectedProperty.latitude},${selectedProperty.longitude}&travelmode=driving`
+        : `https://www.google.com/maps/dir/?api=1&destination=${selectedProperty.latitude},${selectedProperty.longitude}`
       : selectedProperty
       ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
           [selectedProperty.name, selectedProperty.locality, selectedProperty.city]
@@ -517,10 +627,16 @@ export default function MultiPropertyMap({
                       ? `${selectedProperty.locality}, ${selectedProperty.city}`
                       : selectedProperty.city}
                   </span>
-                  {selectedDistance && (
-                    <span className="inline-flex items-center gap-0.5 text-[#0071e3] font-semibold shrink-0">
+                  {(activeRoute || selectedDistance) && (
+                    <span className="inline-flex items-center gap-1 text-[#0071e3] font-semibold shrink-0">
                       <Navigation className="w-2.5 h-2.5" />
-                      {selectedDistance.distanceKm} km
+                      {(activeRoute ?? selectedDistance)!.distanceKm} km · ~
+                      {(activeRoute ?? selectedDistance)!.durationMinutes} min
+                      {activeRoute?.source === "OSRM_ROAD_GRAPH"
+                        ? " (Road)"
+                        : activeRoute?.source === "GOOGLE_MAPS_API"
+                        ? " (Google)"
+                        : " (A*)"}
                     </span>
                   )}
                 </div>

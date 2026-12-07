@@ -7,6 +7,7 @@ import { createBookingSchema } from "@/lib/validators";
 import { BedStatus, BookingStatus, Role } from "@/lib/constants";
 import { releaseExpiredBedHolds } from "@/lib/bookings/bedHoldManager";
 import { enforceRateLimit } from "@/lib/rateLimit";
+import { generateSecureReference } from "@/lib/billing/split";
 
 const ALLOWED_BOOKING_STATUSES = new Set<string>([
   ...Object.values(BookingStatus),
@@ -71,42 +72,53 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Selected property is not open for bookings" }, { status: 403 });
     }
 
-    // Atomic transaction with bed locking to prevent race conditions & double bookings
+    // Atomic transaction with Compare-And-Swap (CAS) bed locking to prevent TOCTOU double bookings
     const result = await prisma.$transaction(async (tx) => {
-      // Find an available bed (or the requested bedId)
       let targetBedId = data.bedId;
 
       if (targetBedId) {
-        const bed = await tx.bed.findUnique({
-          where: { id: targetBedId },
+        const cas = await tx.bed.updateMany({
+          where: {
+            id: targetBedId,
+            roomId: room.id,
+            status: BedStatus.AVAILABLE,
+          },
+          data: { status: BedStatus.RESERVED },
         });
-
-        if (!bed || bed.roomId !== room.id || bed.status !== BedStatus.AVAILABLE) {
+        if (cas.count === 0) {
           throw new Error("The selected bed is no longer available. Please select another bed.");
         }
       } else {
-        const availableBed = await tx.bed.findFirst({
+        const candidates = await tx.bed.findMany({
           where: {
             roomId: room.id,
             status: BedStatus.AVAILABLE,
           },
+          select: { id: true },
+          take: 5,
         });
 
-        if (!availableBed) {
+        let claimedId: string | undefined;
+        for (const candidate of candidates) {
+          const cas = await tx.bed.updateMany({
+            where: { id: candidate.id, status: BedStatus.AVAILABLE },
+            data: { status: BedStatus.RESERVED },
+          });
+          if (cas.count === 1) {
+            claimedId = candidate.id;
+            break;
+          }
+        }
+
+        if (!claimedId) {
           throw new Error("No available beds in this room. Please select a different room type.");
         }
-        targetBedId = availableBed.id;
+        targetBedId = claimedId;
       }
 
       // Lock bed for 15 minutes while tenant completes UPI Gateway checkout
       const lockExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
-
-      await tx.bed.update({
-        where: { id: targetBedId },
-        data: { status: BedStatus.RESERVED },
-      });
-
-      const bookingReference = `STAY-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
+      const bookingReference = generateSecureReference(`STAY-${new Date().getFullYear()}`, 4);
 
       // Calculate initial payable: 1 Month Rent or Booking Advance + Security Deposit
       const bookingAdvance = Number(room.monthlyRent);

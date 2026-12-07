@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Navigation, Clock, MapPin, AlertTriangle, Car, Footprints } from "lucide-react";
 
 interface DistanceCalculatorProps {
@@ -17,12 +17,14 @@ export default function DistanceCalculator({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<"driving" | "walking">("driving");
+  const cachedCoordsRef = useRef<{ lat: number; lng: number; fetchedAt: number } | null>(null);
   const [distanceData, setDistanceData] = useState<{
     distanceKm: number;
     durationMinutes: number;
     distanceText: string;
     durationText: string;
     source: string;
+    algorithm?: string;
     googleMapsNavigationUrl: string;
   } | null>(null);
 
@@ -61,7 +63,13 @@ export default function DistanceCalculator({
       });
   };
 
-  const handleGetLocation = (selectedMode: "driving" | "walking" = mode) => {
+  const handleGetLocation = (selectedMode: "driving" | "walking" = mode, forceRefresh = false) => {
+    const cached = cachedCoordsRef.current;
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 60_000) {
+      calculateDistance(cached.lat, cached.lng, selectedMode);
+      return;
+    }
+
     if (!navigator.geolocation) {
       setError("Geolocation is not supported by your browser.");
       return;
@@ -72,6 +80,11 @@ export default function DistanceCalculator({
 
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        cachedCoordsRef.current = {
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+          fetchedAt: Date.now(),
+        };
         calculateDistance(position.coords.latitude, position.coords.longitude, selectedMode);
       },
       (geoError) => {
@@ -159,6 +172,11 @@ export default function DistanceCalculator({
                 <Clock className="w-3.5 h-3.5" />
                 <span>~{distanceData.durationText} travel time ({mode})</span>
               </div>
+              {distanceData.algorithm && (
+                <div className="text-[10px] text-slate-500 mt-1">
+                  Engine: {distanceData.algorithm}
+                </div>
+              )}
             </div>
             <a
               href={distanceData.googleMapsNavigationUrl}
@@ -172,7 +190,7 @@ export default function DistanceCalculator({
           </div>
           <button
             type="button"
-            onClick={() => handleGetLocation(mode)}
+            onClick={() => handleGetLocation(mode, true)}
             className="text-[11px] text-slate-500 hover:text-slate-800 mt-2 block underline cursor-pointer"
           >
             Recalculate location

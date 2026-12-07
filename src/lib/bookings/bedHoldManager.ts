@@ -4,7 +4,7 @@ import { BedStatus, BookingStatus } from "@/lib/constants";
 /**
  * Checks for and releases beds that were held/reserved for payment
  * but whose 15-minute checkout window has elapsed without confirmed payment.
- * Fulfills Step 13, Step 15 & Part F4 of the business plan.
+ * Uses guarded Compare-And-Swap updates so concurrent webhook confirmations are never overwritten.
  */
 export async function releaseExpiredBedHolds(): Promise<{
   releasedCount: number;
@@ -12,7 +12,6 @@ export async function releaseExpiredBedHolds(): Promise<{
 }> {
   const now = new Date();
 
-  // Find all bookings awaiting payment whose lock has expired
   const expiredBookings = await prisma.booking.findMany({
     where: {
       status: BookingStatus.AWAITING_PAYMENT,
@@ -37,29 +36,33 @@ export async function releaseExpiredBedHolds(): Promise<{
 
   for (const b of expiredBookings) {
     try {
-      await prisma.$transaction(async (tx) => {
-        // 1. Mark booking EXPIRED
-        await tx.booking.update({
-          where: { id: b.id },
+      const result = await prisma.$transaction(async (tx) => {
+        // Atomic CAS guard: only expire if still AWAITING_PAYMENT and expired
+        const updated = await tx.booking.updateMany({
+          where: {
+            id: b.id,
+            status: BookingStatus.AWAITING_PAYMENT,
+            lockExpiresAt: { lte: now },
+          },
           data: { status: "EXPIRED" },
         });
 
-        // 2. If bed is RESERVED, release it back to AVAILABLE
-        if (b.bedId) {
-          const bed = await tx.bed.findUnique({
-            where: { id: b.bedId },
-          });
-
-          if (bed && bed.status === BedStatus.RESERVED) {
-            await tx.bed.update({
-              where: { id: b.bedId },
-              data: { status: BedStatus.AVAILABLE },
-            });
-            releasedCount++;
-          }
+        if (updated.count === 0) {
+          return { expired: false, bedReleased: false };
         }
 
-        // 3. Record status history
+        let bedReleased = false;
+        if (b.bedId) {
+          const bedRes = await tx.bed.updateMany({
+            where: {
+              id: b.bedId,
+              status: BedStatus.RESERVED,
+            },
+            data: { status: BedStatus.AVAILABLE },
+          });
+          bedReleased = bedRes.count > 0;
+        }
+
         await tx.bookingStatusHistory.create({
           data: {
             bookingId: b.id,
@@ -69,9 +72,14 @@ export async function releaseExpiredBedHolds(): Promise<{
             remarks: "Reservation hold expired after 15 minutes with no confirmed payment",
           },
         });
+
+        return { expired: true, bedReleased };
       });
 
-      expiredIds.push(b.bookingReference);
+      if (result.expired) {
+        if (result.bedReleased) releasedCount++;
+        expiredIds.push(b.bookingReference);
+      }
     } catch (err) {
       console.error(`Failed to release hold for booking ${b.id}:`, err);
     }

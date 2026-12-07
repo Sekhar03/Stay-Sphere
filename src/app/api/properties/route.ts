@@ -5,16 +5,17 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { getServerSession } from "@/lib/auth/jwt";
 import { createPropertySchema } from "@/lib/validators";
 import {
+  BedStatus,
   PropertyVerificationStatus,
   Role,
   GenderPreference,
-  FoodOption,
 } from "@/lib/constants";
-import { getCached, setCached, invalidateCachePrefix } from "@/lib/cache/redisCache";
+import { getOrComputeCached, invalidateCachePrefix } from "@/lib/cache/redisCache";
+import { computePropertyRankScore, scoreSearchRelevance } from "@/lib/search/ranking";
+import { generateSecureReference } from "@/lib/billing/split";
 
 // ─── Shared include for property listings ────────────────────────────────────
-// Only fetches the first media item (cover) + a capped set of amenities to cut
-// payload and DB round-trips significantly.
+// Only fetches the first media items + capped amenities to cut payload & DB round-trips.
 const LISTING_INCLUDE = {
   address: {
     select: {
@@ -26,11 +27,10 @@ const LISTING_INCLUDE = {
       longitude: true,
     },
   },
-  // Prefer new mediaItems; keep legacy media fallback (first 1 only)
   mediaItems: {
     where: { status: "READY", deletedAt: null },
     orderBy: { sortOrder: "asc" },
-    take: 5, // cover + 4 extra for the photo count badge
+    take: 5,
     select: {
       url: true,
       blurData: true,
@@ -44,7 +44,7 @@ const LISTING_INCLUDE = {
     select: { url: true, sortOrder: true, isCover: true },
   },
   propertyAmenities: {
-    take: 8, // show up to 8 on the card; more are on the detail page
+    take: 8,
     select: {
       amenity: {
         select: { id: true, name: true, iconName: true, code: true },
@@ -66,15 +66,14 @@ const LISTING_INCLUDE = {
       hasAttachedBath: true,
       hasBalcony: true,
       hasAirCondition: true,
-      // Aggregate bed count in JS rather than fetching full bed rows
-      _count: { select: { beds: true } },
+      beds: {
+        select: { status: true },
+      },
     },
     orderBy: [{ floorNumber: "asc" }, { roomNumber: "asc" }],
   },
-  // Use aggregated rating fields stored on the record (see _avg below)
 } as const;
 
-// Helper to build the aggregated rating for a list of property ids in one query
 async function getPropertyRatings(ids: string[]) {
   if (ids.length === 0) return new Map<string, { avg: number; count: number }>();
   try {
@@ -96,10 +95,18 @@ async function getPropertyRatings(ids: string[]) {
 async function queryWithRetry<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
-  } catch (err) {
+  } catch {
     await new Promise((resolve) => setTimeout(resolve, 250));
     return await fn();
   }
+}
+
+function buildCanonicalCacheKey(searchParams: URLSearchParams): string {
+  const entries = Array.from(searchParams.entries())
+    .filter(([, v]) => v !== "")
+    .sort(([a], [b]) => a.localeCompare(b));
+  const canonical = new URLSearchParams(entries).toString();
+  return `properties:list:${canonical || "default"}`;
 }
 
 export async function GET(req: NextRequest) {
@@ -114,6 +121,12 @@ export async function GET(req: NextRequest) {
     const maxRent = searchParams.get("maxRent");
     const sharing = searchParams.get("sharing");
     const search = searchParams.get("search");
+    const latParam = searchParams.get("lat");
+    const lngParam = searchParams.get("lng");
+    const refLat = latParam ? parseFloat(latParam) : NaN;
+    const refLng = lngParam ? parseFloat(lngParam) : NaN;
+    const hasRefCoords = Number.isFinite(refLat) && Number.isFinite(refLng);
+
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
     const limit = Math.min(Math.max(1, parseInt(searchParams.get("limit") || "12", 10) || 12), 24);
     const sortBy = searchParams.get("sortBy") || "createdAt";
@@ -121,19 +134,16 @@ export async function GET(req: NextRequest) {
 
     const session = await getServerSession();
     const isPublicSearch = Boolean(
-      city || locality || propertyType || gender || food || minRent || maxRent || sharing || search || hasTour
+      city || locality || propertyType || gender || food || minRent || maxRent || sharing || search || hasTour || hasRefCoords
     );
 
     const where: any = {};
 
-    // ── Owner-scoped view ──
     if (!isPublicSearch && session && session.role === Role.PG_OWNER) {
       const owner = await prisma.ownerProfile.findUnique({
         where: { userId: session.userId },
         select: { id: true },
       });
-      // If owner has no assigned properties we still show public listings,
-      // but we do it in a single path (no second fallback query).
       if (owner?.id) where.ownerId = owner.id;
     } else {
       where.isPublished = true;
@@ -143,15 +153,15 @@ export async function GET(req: NextRequest) {
     if (propertyType && propertyType !== "ALL") where.propertyType = propertyType;
 
     if (city) {
-      where.address = { ...where.address, city: { contains: city } };
+      where.address = { ...where.address, city: { contains: city, mode: "insensitive" } };
     }
 
     if (locality) {
       where.address = {
         ...where.address,
         OR: [
-          { locality: { contains: locality } },
-          { area: { contains: locality } },
+          { locality: { contains: locality, mode: "insensitive" } },
+          { area: { contains: locality, mode: "insensitive" } },
         ],
       };
     }
@@ -181,12 +191,15 @@ export async function GET(req: NextRequest) {
       where.rooms = { some: { sharingType: sharing, isActive: true } };
     }
 
+    const baseWhereWithoutSearch = { ...where };
+
     if (search) {
       where.OR = [
-        { name: { contains: search } },
-        { description: { contains: search } },
-        { address: { city: { contains: search } } },
-        { address: { locality: { contains: search } } },
+        { name: { contains: search, mode: "insensitive" } },
+        { description: { contains: search, mode: "insensitive" } },
+        { address: { city: { contains: search, mode: "insensitive" } } },
+        { address: { locality: { contains: search, mode: "insensitive" } } },
+        { address: { area: { contains: search, mode: "insensitive" } } },
       ];
     }
 
@@ -196,74 +209,137 @@ export async function GET(req: NextRequest) {
     else orderBy.createdAt = "desc";
 
     const isPublic = !where.ownerId;
-    const cacheKey = isPublic
-      ? `properties:list:${req.nextUrl.searchParams.toString() || "default"}`
-      : null;
+    const cacheKey = isPublic ? buildCanonicalCacheKey(req.nextUrl.searchParams) : null;
 
-    if (cacheKey) {
-      const cachedPayload = await getCached<{
-        properties: any[];
-        pagination: { total: number; page: number; limit: number; totalPages: number };
-      }>(cacheKey);
-      if (cachedPayload) {
-        const cachedRes = NextResponse.json(cachedPayload);
-        cachedRes.headers.set("Cache-Control", "public, s-maxage=60, stale-while-revalidate=30");
-        cachedRes.headers.set("X-Cache", "HIT");
-        return cachedRes;
-      }
-    }
+    const computePayload = async () => {
+      const useSmartRanking = sortBy === "createdAt" || hasRefCoords || Boolean(search);
 
-    // ── Single parallel query: count + rows ──────────────────────────────────
-    const [total, properties] = await queryWithRetry(() =>
-      Promise.all([
-        prisma.pGProperty.count({ where }),
-        prisma.pGProperty.findMany({
-          where,
-          skip: (page - 1) * limit,
-          take: limit,
-          orderBy,
-          include: LISTING_INCLUDE as any,
-        }),
-      ])
-    );
+      // For smart multi-factor ranking, fetch up to 60 candidates in one shot and score/page deterministically
+      const fetchSkip = useSmartRanking ? 0 : (page - 1) * limit;
+      const fetchTake = useSmartRanking ? 60 : limit;
 
-    // ── Ratings via a single aggregation query ────────────────────────────────
-    const ids = properties.map((p) => p.id);
-    const ratings = await getPropertyRatings(ids);
-
-    const formattedProperties = properties.map((pg: any) => {
-      const { avg: avgRating, count: reviewCount } = ratings.get(pg.id) ?? { avg: 0, count: 0 };
-      const availableBedsCount = pg.rooms.reduce(
-        (acc: number, r: any) => acc + (r._count?.beds ?? 0),
-        0
+      let [total, properties] = await queryWithRetry(() =>
+        Promise.all([
+          prisma.pGProperty.count({ where }),
+          prisma.pGProperty.findMany({
+            where,
+            skip: fetchSkip,
+            take: fetchTake,
+            orderBy,
+            include: LISTING_INCLUDE as any,
+          }),
+        ])
       );
 
-      return {
-        ...pg,
-        avgRating: parseFloat(avgRating.toFixed(1)),
-        reviewCount,
-        availableBedsCount,
-      };
-    });
+      // Fuzzy Damerau-Levenshtein + BM25 fallback if strict substring search found 0 rows
+      let fuzzyFiltered = false;
+      if (search && properties.length === 0) {
+        const candidates = await queryWithRetry(() =>
+          prisma.pGProperty.findMany({
+            where: baseWhereWithoutSearch,
+            take: 60,
+            orderBy: { createdAt: "desc" },
+            include: LISTING_INCLUDE as any,
+          })
+        );
 
-    const payload = {
-      properties: formattedProperties,
-      pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
+        const scored = candidates
+          .map((pg: any) => ({
+            pg,
+            relevance: scoreSearchRelevance(search, {
+              name: pg.name,
+              locality: pg.address?.locality,
+              area: pg.address?.area,
+              city: pg.address?.city,
+              description: pg.description,
+            }),
+          }))
+          .filter((item) => item.relevance >= 1.0)
+          .sort((a, b) => b.relevance - a.relevance);
+
+        properties = scored.map((s) => s.pg);
+        total = properties.length;
+        fuzzyFiltered = true;
+      }
+
+      const ids = properties.map((p: any) => p.id);
+      const ratings = await getPropertyRatings(ids);
+
+      let formattedProperties = properties.map((pg: any) => {
+        const { avg: avgRating, count: reviewCount } = ratings.get(pg.id) ?? { avg: 0, count: 0 };
+
+        let totalBedsCount = 0;
+        let availableBedsCount = 0;
+        for (const room of pg.rooms || []) {
+          const beds = room.beds || [];
+          totalBedsCount += beds.length;
+          for (const b of beds) {
+            if (b.status === BedStatus.AVAILABLE) availableBedsCount++;
+          }
+        }
+
+        const rankScore = computePropertyRankScore(
+          {
+            avgRating,
+            reviewCount,
+            availableBedsCount,
+            totalBedsCount,
+            hasVirtualTour: (pg.virtualTours?.length ?? 0) > 0,
+            isVerified: pg.verificationStatus === PropertyVerificationStatus.APPROVED,
+            latitude: pg.address?.latitude,
+            longitude: pg.address?.longitude,
+            name: pg.name,
+            locality: pg.address?.locality,
+            area: pg.address?.area,
+            city: pg.address?.city,
+            description: pg.description,
+            createdAt: pg.createdAt,
+          },
+          {
+            searchQuery: search || undefined,
+            refLat: hasRefCoords ? refLat : undefined,
+            refLng: hasRefCoords ? refLng : undefined,
+          }
+        );
+
+        return {
+          ...pg,
+          avgRating: parseFloat(avgRating.toFixed(1)),
+          reviewCount,
+          availableBedsCount,
+          rankScore,
+        };
+      });
+
+      if (useSmartRanking && !fuzzyFiltered) {
+        formattedProperties = formattedProperties.sort((a: any, b: any) => b.rankScore - a.rankScore);
+      }
+
+      const paged = useSmartRanking
+        ? formattedProperties.slice((page - 1) * limit, page * limit)
+        : formattedProperties;
+
+      return {
+        properties: paged,
+        pagination: {
+          total,
+          page,
+          limit,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      };
     };
 
     if (cacheKey) {
-      await setCached(cacheKey, payload, 60);
-    }
-
-    const res = NextResponse.json(payload);
-
-    // ── HTTP caching: public listings are cacheable for 60 s, stale-while-revalidate 30 s ──
-    if (isPublic) {
+      const { value: payload, cacheHit } = await getOrComputeCached(cacheKey, 60, computePayload);
+      const res = NextResponse.json(payload);
       res.headers.set("Cache-Control", "public, s-maxage=60, stale-while-revalidate=30");
-      res.headers.set("X-Cache", "MISS");
+      res.headers.set("X-Cache", cacheHit ? "HIT" : "MISS");
+      return res;
     }
 
-    return res;
+    const payload = await computePayload();
+    return NextResponse.json(payload);
   } catch (error) {
     console.error("Fetch properties error:", error);
     return NextResponse.json({ error: "Failed to fetch properties" }, { status: 500 });
@@ -275,7 +351,6 @@ export async function POST(req: NextRequest) {
     const auth = await requireAuth([Role.PG_OWNER, Role.SUPER_ADMIN]);
     if ("errorResponse" in auth) return auth.errorResponse;
 
-    // Enforce Admin KYC verification for PG Owners
     let owner = await prisma.ownerProfile.findUnique({
       where: { userId: auth.user.userId },
     });
@@ -300,9 +375,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Property will be set to PENDING_VERIFICATION for admin approval before going live
-    const isOwnerKycApproved = Boolean(owner?.isKycVerified);
-
     const body = await req.json();
     const data = createPropertySchema.parse(body);
 
@@ -311,12 +383,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No owner profile available" }, { status: 400 });
     }
 
-    // Generate unique slug
     const baseSlug = data.name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "");
-    const slug = `${baseSlug}-${Math.random().toString(36).substring(2, 7)}`;
+    const slug = generateSecureReference(baseSlug || "stay", 3).toLowerCase();
+
+    const isAutoApproved = auth.user.role === Role.SUPER_ADMIN;
 
     const newProperty = await prisma.pGProperty.create({
       data: {
@@ -334,11 +407,10 @@ export async function POST(req: NextRequest) {
         securityDeposit: data.securityDeposit,
         maintenanceCharges: data.maintenanceCharges,
         electricityCharges: data.electricityCharges,
-        isPublished: auth.user.role === Role.SUPER_ADMIN, // only published upon admin approval
-        verificationStatus:
-          auth.user.role === Role.SUPER_ADMIN
-            ? PropertyVerificationStatus.APPROVED
-            : PropertyVerificationStatus.PENDING_VERIFICATION,
+        isPublished: isAutoApproved,
+        verificationStatus: isAutoApproved
+          ? PropertyVerificationStatus.APPROVED
+          : PropertyVerificationStatus.PENDING_VERIFICATION,
         address: {
           create: {
             addressLine1: data.address.addressLine1,
@@ -372,6 +444,10 @@ export async function POST(req: NextRequest) {
         media: true,
       },
     });
+
+    if (isAutoApproved) {
+      await invalidateCachePrefix("properties:list:");
+    }
 
     return NextResponse.json({ property: newProperty }, { status: 201 });
   } catch (error: any) {

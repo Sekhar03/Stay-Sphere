@@ -365,31 +365,59 @@ export default function HomePage() {
     requestUserLocation();
   };
 
+  // Schwartzian transform (O(N) distance precomputation) for user location or selected landmark sorting
+  const userCommuteById = useMemo(() => {
+    const map = new Map<string, { distanceKm: number; durationMinutes: number }>();
+    if (!userLocation) return map;
+    for (const pg of properties) {
+      if (
+        typeof pg.latitude === "number" &&
+        typeof pg.longitude === "number" &&
+        (pg.latitude !== 0 || pg.longitude !== 0)
+      ) {
+        map.set(pg.id, estimateCommute(userLocation.lat, userLocation.lng, pg.latitude, pg.longitude));
+      }
+    }
+    return map;
+  }, [properties, userLocation]);
+
+  const landmarkCommuteById = useMemo(() => {
+    const map = new Map<string, { distanceKm: number; durationMinutes: number }>();
+    if (!selectedLandmark) return map;
+    for (const pg of properties) {
+      if (
+        typeof pg.latitude === "number" &&
+        typeof pg.longitude === "number" &&
+        (pg.latitude !== 0 || pg.longitude !== 0)
+      ) {
+        map.set(
+          pg.id,
+          estimateCommute(pg.latitude, pg.longitude, selectedLandmark.lat, selectedLandmark.lng)
+        );
+      }
+    }
+    return map;
+  }, [properties, selectedLandmark]);
+
   const displayedProperties = useMemo(() => {
     const base = shortlistOnly
       ? properties.filter((p) => shortlistIds.includes(p.id))
       : properties;
 
-    if (!userLocation) return base;
+    const activeDistMap = userLocation
+      ? userCommuteById
+      : selectedLandmark
+      ? landmarkCommuteById
+      : null;
+
+    if (!activeDistMap) return base;
 
     return [...base].sort((a, b) => {
-      const aHasCoords =
-        typeof a.latitude === "number" &&
-        typeof a.longitude === "number" &&
-        (a.latitude !== 0 || a.longitude !== 0);
-      const bHasCoords =
-        typeof b.latitude === "number" &&
-        typeof b.longitude === "number" &&
-        (b.latitude !== 0 || b.longitude !== 0);
-      if (!aHasCoords && !bHasCoords) return 0;
-      if (!aHasCoords) return 1;
-      if (!bHasCoords) return -1;
-
-      const distA = estimateCommute(userLocation.lat, userLocation.lng, a.latitude!, a.longitude!).distanceKm;
-      const distB = estimateCommute(userLocation.lat, userLocation.lng, b.latitude!, b.longitude!).distanceKm;
+      const distA = activeDistMap.get(a.id)?.distanceKm ?? Infinity;
+      const distB = activeDistMap.get(b.id)?.distanceKm ?? Infinity;
       return distA - distB;
     });
-  }, [properties, shortlistOnly, shortlistIds, userLocation]);
+  }, [properties, shortlistOnly, shortlistIds, userLocation, selectedLandmark, userCommuteById, landmarkCommuteById]);
 
   // Keep focused map pin aligned with nearest stay when location is enabled
   useEffect(() => {
@@ -494,7 +522,7 @@ export default function HomePage() {
 
   // ── In-memory SWR cache: key → list + pagination ─────────────────────────
   const cacheRef = React.useRef<
-    Map<string, { items: PGPropertySummary[]; total: number; totalPages: number }>
+    Map<string, { items: PGPropertySummary[]; total: number; totalPages: number; cachedAt: number }>
   >(new Map());
   const abortControllerRef = React.useRef<AbortController | null>(null);
 
@@ -525,12 +553,15 @@ export default function HomePage() {
 
     if (targetPage === 1) {
       const cached = cacheRef.current.get(cacheKey);
-      if (cached) {
+      if (cached && Date.now() - cached.cachedAt < 60_000) {
+        cacheRef.current.delete(cacheKey);
+        cacheRef.current.set(cacheKey, cached);
         setProperties(cached.items);
         setTotalResults(cached.total);
         setTotalPages(cached.totalPages);
         setLoading(false);
       } else {
+        if (cached) cacheRef.current.delete(cacheKey);
         setLoading(true);
       }
     } else {
@@ -562,7 +593,12 @@ export default function HomePage() {
       const tPages = data.pagination?.totalPages ?? 1;
 
       if (targetPage === 1) {
-        cacheRef.current.set(cacheKey, { items: mapped, total, totalPages: tPages });
+        if (cacheRef.current.has(cacheKey)) cacheRef.current.delete(cacheKey);
+        cacheRef.current.set(cacheKey, { items: mapped, total, totalPages: tPages, cachedAt: Date.now() });
+        if (cacheRef.current.size > 40) {
+          const oldestKey = cacheRef.current.keys().next().value;
+          if (oldestKey) cacheRef.current.delete(oldestKey);
+        }
         setProperties(mapped);
         if (mapped.length > 0 && !focusedMapProperty) {
           setFocusedMapProperty(mapped[0]);
@@ -1082,10 +1118,7 @@ export default function HomePage() {
                 }>
                   {displayedProperties.map((pg, index) => {
                     const isFocusedOnMap = viewMode === "split" && focusedMapProperty?.id === pg.id;
-                    const userDistance =
-                      userLocation && pg.latitude && pg.longitude
-                        ? estimateCommute(userLocation.lat, userLocation.lng, pg.latitude, pg.longitude)
-                        : null;
+                    const userDistance = userCommuteById.get(pg.id) ?? null;
                     return (
                     <div
                       key={pg.id}
@@ -1217,13 +1250,8 @@ export default function HomePage() {
                           )}
                         </div>
                       )}
-                      {selectedLandmark && pg.latitude && pg.longitude && (() => {
-                        const commute = estimateCommute(
-                          pg.latitude,
-                          pg.longitude,
-                          selectedLandmark.lat,
-                          selectedLandmark.lng
-                        );
+                      {selectedLandmark && landmarkCommuteById.has(pg.id) && (() => {
+                        const commute = landmarkCommuteById.get(pg.id)!;
                         return (
                           <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-medium">
                             <Navigation className="w-3 h-3 text-blue-600 shrink-0" />

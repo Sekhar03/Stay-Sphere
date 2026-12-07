@@ -161,20 +161,38 @@ export function isDatabaseConnectivityError(err: unknown): boolean {
 
 // ── Active client selection ────────────────────────────────────────────────
 
+let primaryProbeInFlight = false;
+
+function schedulePrimaryRecoveryProbe(): void {
+  if (primaryProbeInFlight) return;
+  primaryProbeInFlight = true;
+  primaryClient
+    .$queryRaw`SELECT 1`
+    .then(() => {
+      failoverState.activeRole = "primary";
+      failoverState.failedOverAt = null;
+      failoverState.lastError = null;
+      console.info("[DB] Primary health probe succeeded — switching back to primary.");
+    })
+    .catch(() => {
+      // Extend cooldown window rather than sending live traffic to a still-down primary
+      failoverState.failedOverAt = Date.now();
+    })
+    .finally(() => {
+      primaryProbeInFlight = false;
+    });
+}
+
 function getActiveClient(): PrismaClient {
   if (failoverState.activeRole === "secondary" && secondaryClient) {
-    // Check if recovery cooldown has elapsed → try primary again
+    // Half-open recovery probe: verify primary responds to SELECT 1 before flipping live traffic back
     if (
       failoverState.failedOverAt &&
       Date.now() - failoverState.failedOverAt >= PRIMARY_RECOVERY_COOLDOWN_MS
     ) {
-      failoverState.activeRole = "primary";
-      failoverState.failedOverAt = null;
-      failoverState.lastError = null;
-      console.info("[DB] Primary recovery cooldown elapsed — switching back to primary.");
-    } else {
-      return secondaryClient;
+      schedulePrimaryRecoveryProbe();
     }
+    return secondaryClient;
   }
   return primaryClient;
 }

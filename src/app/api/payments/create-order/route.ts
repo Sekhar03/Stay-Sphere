@@ -6,6 +6,7 @@ import { createPaymentOrderSchema } from "@/lib/validators";
 import { createUpiOrder } from "@/lib/payments/upi-gateway";
 import { PaymentStatus, PaymentType, Role } from "@/lib/constants";
 import { enforceRateLimit } from "@/lib/rateLimit";
+import { generateSecureReference } from "@/lib/billing/split";
 
 export async function POST(req: NextRequest) {
   try {
@@ -18,7 +19,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const data = createPaymentOrderSchema.parse(body);
 
-    const clientOrderId = `RCPT-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const clientOrderId = generateSecureReference(`RCPT-${Date.now()}`, 4);
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
     const redirectUrl = `${appUrl}/dashboard?payment=done`;
 

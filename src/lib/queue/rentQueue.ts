@@ -53,12 +53,14 @@ export function calculateProRatedRent(
     Date.UTC(billingMonth.getUTCFullYear(), billingMonth.getUTCMonth() + 1, 0)
   ).getUTCDate();
   const remainingDays = Math.max(1, daysInMonth - checkInDate.getUTCDate() + 1);
-  return Math.round((monthlyRent / daysInMonth) * remainingDays);
+  // Multiply before dividing to preserve integer precision before rounding
+  return Math.round((monthlyRent * remainingDays) / daysInMonth);
 }
 
 /**
  * Idempotently generate monthly RentSchedule invoices for all active tenant
  * allocations for the current billing month (1st of month -> due on 5th).
+ * Uses a single batch INSERT ... ON CONFLICT DO NOTHING (skipDuplicates) instead of 2N queries.
  */
 export async function generateMonthlyRentInvoices(referenceDate = new Date()): Promise<number> {
   const billingMonth = new Date(
@@ -79,39 +81,40 @@ export async function generateMonthlyRentInvoices(referenceDate = new Date()): P
     },
   });
 
-  let created = 0;
+  const initialStatus = referenceDate > dueDate ? "DUE" : "UPCOMING";
+  const rows: {
+    tenantProfileId: string;
+    billingMonth: Date;
+    dueDate: Date;
+    amount: number;
+    lateFee: number;
+    totalPayable: number;
+    status: string;
+  }[] = [];
+
   for (const alloc of activeAllocations) {
     const baseRent = Number(alloc.bed?.room?.monthlyRent || 0);
     if (!baseRent || baseRent <= 0) continue;
     const monthlyRent = calculateProRatedRent(baseRent, alloc.checkInDate, billingMonth);
-
-    const existing = await prisma.rentSchedule.findUnique({
-      where: {
-        tenantProfileId_billingMonth: {
-          tenantProfileId: alloc.tenantProfileId,
-          billingMonth,
-        },
-      },
-      select: { id: true },
+    rows.push({
+      tenantProfileId: alloc.tenantProfileId,
+      billingMonth,
+      dueDate,
+      amount: monthlyRent,
+      lateFee: 0,
+      totalPayable: monthlyRent,
+      status: initialStatus,
     });
-
-    if (!existing) {
-      await prisma.rentSchedule.create({
-        data: {
-          tenantProfileId: alloc.tenantProfileId,
-          billingMonth,
-          dueDate,
-          amount: monthlyRent,
-          lateFee: 0,
-          totalPayable: monthlyRent,
-          status: referenceDate > dueDate ? "DUE" : "UPCOMING",
-        },
-      });
-      created++;
-    }
   }
 
-  return created;
+  if (rows.length === 0) return 0;
+
+  const res = await prisma.rentSchedule.createMany({
+    data: rows,
+    skipDuplicates: true,
+  });
+
+  return res.count;
 }
 
 /**

@@ -1,7 +1,6 @@
 /**
- * Circuit Breaker implementation for external service calls (Razorpay, Google Maps, SMTP).
- * Prevents cascading outages when downstream third parties experience degradation or downtime.
- * Conforms to Section 2.7 of StaySphere System Design.
+ * Sliding-Window Circuit Breaker with single-probe HALF_OPEN semaphore and timer cleanup.
+ * Prevents cascading outages when external services (Razorpay/UPI, Google Maps/OSRM, SMTP) degrade.
  */
 
 export type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN";
@@ -9,8 +8,11 @@ export type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN";
 export interface CircuitBreakerOptions {
   name: string;
   timeoutMs?: number;            // Max execution time before timing out (default: 8000ms)
-  failureThreshold?: number;     // Number of failures before tripping circuit (default: 5)
+  failureThreshold?: number;     // Consecutive or windowed failures before tripping (default: 5)
   resetTimeoutMs?: number;       // Time in OPEN state before trying HALF_OPEN (default: 30000ms)
+  windowSize?: number;           // Sliding window ring-buffer capacity (default: 10)
+  failureRateThreshold?: number; // Failure ratio [0..1] over full/min window to trip (default: 0.6)
+  minWindowSamples?: number;     // Minimum samples before evaluating failure rate (default: 5)
 }
 
 export class CircuitBreakerOpenError extends Error {
@@ -30,34 +32,65 @@ export class CircuitBreaker {
   private readonly timeoutMs: number;
   private readonly failureThreshold: number;
   private readonly resetTimeoutMs: number;
+  private readonly windowSize: number;
+  private readonly failureRateThreshold: number;
+  private readonly minWindowSamples: number;
+
+  // Fixed-size ring buffer: 1 = failure, 0 = success (O(1) update, no allocations)
+  private readonly outcomeWindow: Uint8Array;
+  private windowCursor = 0;
+  private windowCount = 0;
+  private windowFailures = 0;
+  private halfOpenProbeInFlight = false;
 
   constructor(options: CircuitBreakerOptions) {
     this.name = options.name;
     this.timeoutMs = options.timeoutMs ?? 8000;
     this.failureThreshold = options.failureThreshold ?? 5;
     this.resetTimeoutMs = options.resetTimeoutMs ?? 30000;
+    this.windowSize = Math.max(4, options.windowSize ?? 10);
+    this.failureRateThreshold = options.failureRateThreshold ?? 0.6;
+    this.minWindowSamples = Math.min(this.windowSize, options.minWindowSamples ?? Math.max(3, this.failureThreshold));
+    this.outcomeWindow = new Uint8Array(this.windowSize);
+  }
+
+  public getFailureRate(): number {
+    return this.windowCount === 0 ? 0 : this.windowFailures / this.windowCount;
   }
 
   public async execute<T>(action: () => Promise<T>, fallback?: () => Promise<T>): Promise<T> {
     const now = Date.now();
+    let isHalfOpenProbe = false;
 
-    // Check if circuit can move from OPEN to HALF_OPEN
     if (this.state === "OPEN") {
-      if (now - this.lastFailureTime > this.resetTimeoutMs) {
+      if (now - this.lastFailureTime > this.resetTimeoutMs && !this.halfOpenProbeInFlight) {
         this.state = "HALF_OPEN";
+        this.halfOpenProbeInFlight = true;
+        isHalfOpenProbe = true;
       } else {
         if (fallback) return fallback();
         throw new CircuitBreakerOpenError(this.name);
       }
+    } else if (this.state === "HALF_OPEN") {
+      // Single-probe semaphore prevents thundering herd during recovery
+      if (this.halfOpenProbeInFlight) {
+        if (fallback) return fallback();
+        throw new CircuitBreakerOpenError(this.name);
+      }
+      this.halfOpenProbeInFlight = true;
+      isHalfOpenProbe = true;
     }
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // Execute action with timeout promise race
       const result = await Promise.race([
         action(),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`[CircuitBreaker: ${this.name}] Request timed out after ${this.timeoutMs}ms`)), this.timeoutMs)
-        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`[CircuitBreaker: ${this.name}] Request timed out after ${this.timeoutMs}ms`)),
+            this.timeoutMs
+          );
+        }),
       ]);
 
       this.onSuccess();
@@ -68,26 +101,62 @@ export class CircuitBreaker {
         return fallback();
       }
       throw error;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (isHalfOpenProbe) {
+        this.halfOpenProbeInFlight = false;
+      }
     }
+  }
+
+  private recordOutcome(failed: 0 | 1) {
+    if (this.windowCount === this.windowSize) {
+      this.windowFailures -= this.outcomeWindow[this.windowCursor];
+    } else {
+      this.windowCount++;
+    }
+    this.outcomeWindow[this.windowCursor] = failed;
+    this.windowFailures += failed;
+    this.windowCursor = (this.windowCursor + 1) % this.windowSize;
+  }
+
+  private resetWindow() {
+    this.outcomeWindow.fill(0);
+    this.windowCursor = 0;
+    this.windowCount = 0;
+    this.windowFailures = 0;
   }
 
   private onSuccess() {
     this.failureCount = 0;
+    this.recordOutcome(0);
     if (this.state === "HALF_OPEN") {
       this.successCount++;
       if (this.successCount >= 2) {
         this.state = "CLOSED";
         this.successCount = 0;
+        this.resetWindow();
       }
     }
   }
 
   private onFailure() {
     this.failureCount++;
+    this.successCount = 0;
     this.lastFailureTime = Date.now();
-    if (this.state === "HALF_OPEN" || this.failureCount >= this.failureThreshold) {
+    this.recordOutcome(1);
+
+    const rateTripped =
+      this.windowCount >= this.minWindowSamples &&
+      this.getFailureRate() >= this.failureRateThreshold;
+
+    if (this.state === "HALF_OPEN" || this.failureCount >= this.failureThreshold || rateTripped) {
       this.state = "OPEN";
-      console.warn(`[CircuitBreaker: ${this.name}] Tripped to OPEN state due to repeated failures.`);
+      console.warn(
+        `[CircuitBreaker: ${this.name}] Tripped to OPEN state (consecutive=${this.failureCount}, rate=${(
+          this.getFailureRate() * 100
+        ).toFixed(0)}%).`
+      );
     }
   }
 }

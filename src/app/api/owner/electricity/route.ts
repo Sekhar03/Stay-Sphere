@@ -4,6 +4,7 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role } from "@/lib/constants";
+import { allocateExactBillSplit } from "@/lib/billing/split";
 
 // GET /api/owner/electricity - Get all rooms with current active tenants for meter reading
 export async function GET(req: NextRequest) {
@@ -192,17 +193,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const perTenantShare = Math.round(totalRoomBill / activeTenants.length);
+    // Exact integer rupee conservation via Hamilton's Largest Remainder Method
+    const splitAllocations = allocateExactBillSplit(
+      totalRoomBill,
+      activeTenants.map((t) => ({ id: t.tenantProfileId }))
+    );
+    const shareByTenantId = new Map(splitAllocations.map((a) => [a.id, a.share]));
+    const perTenantShare = splitAllocations[0]?.share ?? 0;
+
     const billingDate = billingMonth ? new Date(billingMonth) : new Date();
-    // Normalize to first of month
-    const startOfMonth = new Date(billingDate.getFullYear(), billingDate.getMonth(), 1);
-    const dueDate = new Date(billingDate.getFullYear(), billingDate.getMonth(), 5);
+    // Normalize to first of month in UTC (consistent with rentQueue.ts)
+    const startOfMonth = new Date(
+      Date.UTC(billingDate.getUTCFullYear(), billingDate.getUTCMonth(), 1)
+    );
+    const dueDate = new Date(
+      Date.UTC(billingDate.getUTCFullYear(), billingDate.getUTCMonth(), 5)
+    );
 
     // Apply charges in a database transaction
     const settledTenants = await prisma.$transaction(async (tx) => {
       const results: any[] = [];
 
       for (const tenant of activeTenants) {
+        const tenantShare = shareByTenantId.get(tenant.tenantProfileId) ?? perTenantShare;
+
         // Find or create RentSchedule for this month
         let schedule = await tx.rentSchedule.findFirst({
           where: {
@@ -216,8 +230,8 @@ export async function POST(req: NextRequest) {
           schedule = await tx.rentSchedule.update({
             where: { id: schedule.id },
             data: {
-              amount: schedule.amount + perTenantShare,
-              totalPayable: schedule.totalPayable + perTenantShare,
+              amount: schedule.amount + tenantShare,
+              totalPayable: schedule.totalPayable + tenantShare,
             },
           });
         } else {
@@ -227,8 +241,8 @@ export async function POST(req: NextRequest) {
               tenantProfileId: tenant.tenantProfileId,
               billingMonth: startOfMonth,
               dueDate: dueDate,
-              amount: perTenantShare,
-              totalPayable: perTenantShare,
+              amount: tenantShare,
+              totalPayable: tenantShare,
               status: "DUE",
             },
           });
@@ -240,7 +254,7 @@ export async function POST(req: NextRequest) {
             data: {
               userId: tenant.userId,
               title: `Electricity Bill Calculated: Room ${room.roomNumber}`,
-              message: `Sub-meter reading: ${netUnits} units @ ₹${rate}/unit = ₹${totalRoomBill}. Split across ${activeTenants.length} occupants: Your share is ₹${perTenantShare}. Added to your ${startOfMonth.toLocaleString("en-IN", { month: "short", year: "numeric" })} bill.`,
+              message: `Sub-meter reading: ${netUnits} units @ ₹${rate}/unit = ₹${totalRoomBill}. Split across ${activeTenants.length} occupants: Your share is ₹${tenantShare}. Added to your ${startOfMonth.toLocaleString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" })} bill.`,
               link: "/dashboard",
             },
           });
@@ -251,7 +265,7 @@ export async function POST(req: NextRequest) {
         results.push({
           tenantName: tenant.name,
           phone: tenant.phone,
-          shareAmount: perTenantShare,
+          shareAmount: tenantShare,
           scheduleId: schedule.id,
         });
       }

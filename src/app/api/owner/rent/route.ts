@@ -4,6 +4,7 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role, RentScheduleStatus, PaymentStatus, PaymentMethod, PaymentType } from "@/lib/constants";
+import { generateSecureReference } from "@/lib/billing/split";
 
 export async function GET(req: NextRequest) {
   try {
@@ -125,7 +126,7 @@ export async function POST(req: NextRequest) {
       });
 
       // 2. Create invoice if not exists
-      const invoiceNumber = `INV-${year}${String(month).padStart(2, "0")}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const invoiceNumber = generateSecureReference(`INV-${year}${String(month).padStart(2, "0")}`, 4);
       const invoice = await tx.invoice.create({
         data: {
           invoiceNumber,

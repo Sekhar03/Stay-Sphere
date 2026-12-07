@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import prisma from "@/lib/db/prisma";
+import { mailerCircuitBreaker } from "@/lib/circuitBreaker";
 
 const smtpHost = process.env.SMTP_HOST || "smtp.resend.com";
 const smtpPort = parseInt(process.env.SMTP_PORT || "465", 10);
@@ -42,12 +43,14 @@ export async function sendEmail({ to, subject, html, template, rentScheduleId }:
       return { success: true, simulated: true };
     }
 
-    const info = await transporter.sendMail({
-      from: fromAddress,
-      to,
-      subject,
-      html,
-    });
+    const info = await mailerCircuitBreaker.execute(() =>
+      transporter.sendMail({
+        from: fromAddress,
+        to,
+        subject,
+        html,
+      })
+    );
 
     await prisma.emailLog.create({
       data: {

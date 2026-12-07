@@ -318,10 +318,14 @@ export async function runConditionalDbSync(
               .filter((id) => !existingSecIds.has(id) && !alreadyQueuedIds.has(id));
 
             if (missingIds.length > 0) {
-              const missingRows = await pDel.findMany({
-                where: { id: { in: missingIds } },
-              });
-              rowsToUpsert = [...rowsToUpsert, ...missingRows];
+              const BATCH_SIZE = 500;
+              for (let idx = 0; idx < missingIds.length; idx += BATCH_SIZE) {
+                const batch = missingIds.slice(idx, idx + BATCH_SIZE);
+                const missingRows = await pDel.findMany({
+                  where: { id: { in: batch } },
+                });
+                rowsToUpsert = [...rowsToUpsert, ...missingRows];
+              }
             }
           }
         } else {
@@ -359,10 +363,14 @@ export async function runConditionalDbSync(
             .filter((id) => !primaryIdSet.has(id));
 
           if (extraIds.length > 0) {
-            const delRes = await sDel.deleteMany({
-              where: { id: { in: extraIds } },
-            });
-            deleted = delRes.count;
+            const BATCH_SIZE = 500;
+            for (let idx = 0; idx < extraIds.length; idx += BATCH_SIZE) {
+              const batch = extraIds.slice(idx, idx + BATCH_SIZE);
+              const delRes = await sDel.deleteMany({
+                where: { id: { in: batch } },
+              });
+              deleted += delRes.count;
+            }
           }
         }
 
