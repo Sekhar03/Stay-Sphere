@@ -16,11 +16,12 @@ export async function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
   const token = req.cookies.get(TOKEN_COOKIE_NAME)?.value;
 
-  const isOwnerRoute = pathname.startsWith("/owner");
-  const isStaffRoute = pathname.startsWith("/staff");
+  const isOwnerRoute =
+    pathname.startsWith("/owner/dashboard") || pathname.startsWith("/owner/properties");
+  const isStaffRoute = pathname.startsWith("/staff/dashboard");
   const isTenantDashboard = pathname.startsWith("/dashboard");
 
-  const loginUrl = isOwnerRoute || isStaffRoute ? "/portal/owner" : "/login";
+  const loginUrl = isOwnerRoute || isStaffRoute ? "/owner" : "/login";
 
   if (!token) {
     const dest = new URL(loginUrl, req.url);
@@ -72,5 +73,10 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/owner/:path*", "/staff/:path*", "/dashboard/:path*"],
+  matcher: [
+    "/owner/dashboard/:path*",
+    "/owner/properties/:path*",
+    "/staff/dashboard/:path*",
+    "/dashboard/:path*",
+  ],
 };
