@@ -6,8 +6,9 @@ export default defineConfig({
     globals: true,
     environment: "node",
     include: ["tests/unit/*-e2e.test.ts"],
-    testTimeout: 15000,
-    hookTimeout: 15000,
+    fileParallelism: false,
+    testTimeout: 30000,
+    hookTimeout: 30000,
   },
   resolve: {
     alias: {

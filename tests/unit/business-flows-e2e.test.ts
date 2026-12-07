@@ -11,6 +11,7 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
   let testRoomId: string;
   let testBedId: string;
   let createdTenantUserId: string;
+  let tenantUserId: string;
 
   beforeAll(async () => {
     const adminUser = await prisma.user.findFirst({
@@ -28,6 +29,7 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
     });
 
     const property = await prisma.pGProperty.findFirst({
+      where: ownerUser?.ownerProfile?.id ? { ownerId: ownerUser.ownerProfile.id } : undefined,
       include: {
         rooms: {
           include: {
@@ -40,6 +42,7 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
     testPropertyId = property?.id || "";
     testRoomId = property?.rooms?.[0]?.id || "";
     testBedId = property?.rooms?.[0]?.beds?.[0]?.id || "";
+    tenantUserId = tenantUser?.id || "";
 
     if (adminUser) {
       adminToken = signToken({
@@ -185,24 +188,46 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
   // FLOW 4: KYC & BOOKING ALLOCATION
   describe("Flow 4: KYC Submission, Admin Clearance & Bed Booking", () => {
     let newTenantToken: string;
+    let flow4UserId: string;
     let availableBedId: string;
     let availableRoomId: string;
+    let availablePropId: string;
 
     beforeAll(async () => {
-      // Find an available bed
+      // Find an available bed on a published & approved property
       const bed = await prisma.bed.findFirst({
-        where: { status: BedStatus.AVAILABLE },
+        where: {
+          status: BedStatus.AVAILABLE,
+          room: {
+            isActive: true,
+            property: { isPublished: true, verificationStatus: "APPROVED" },
+          },
+        },
         include: { room: true },
       });
       if (bed) {
         availableBedId = bed.id;
         availableRoomId = bed.roomId;
+        availablePropId = bed.room.propertyId;
       }
 
+      const flow4Email = `qa_flow4_${Date.now()}@staysphere.in`;
+      const created = await prisma.user.create({
+        data: {
+          name: "QA Flow4 Tenant",
+          email: flow4Email,
+          passwordHash: "$2a$12$dummyhashforautomatedtestonly000000000000000000000",
+          role: Role.CUSTOMER_TENANT,
+          isActive: true,
+          tenantProfile: { create: {} },
+        },
+      });
+      flow4UserId = created.id;
+
       newTenantToken = signToken({
-        userId: createdTenantUserId,
-        email: "qa_test@staysphere.in",
-        name: "QA New Tenant",
+        userId: flow4UserId,
+        email: flow4Email,
+        name: "QA Flow4 Tenant",
         role: Role.CUSTOMER_TENANT,
       });
     });
@@ -238,7 +263,7 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
           Cookie: `staysphere_token=${newTenantToken}`,
         },
         body: JSON.stringify({
-          propertyId: testPropertyId,
+          propertyId: availablePropId || testPropertyId,
           roomId: availableRoomId,
           bedId: availableBedId,
           checkInDate: new Date().toISOString(),
@@ -254,11 +279,13 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
       const bed = await prisma.bed.findUnique({ where: { id: availableBedId } });
       expect(bed?.status).toBe(BedStatus.RESERVED);
 
-      // Clean up test bed reservation back to AVAILABLE
+      // Clean up test booking, bed reservation, and temporary test user
+      await prisma.booking.delete({ where: { id: data.booking.id } }).catch(() => {});
       await prisma.bed.update({
         where: { id: availableBedId },
         data: { status: BedStatus.AVAILABLE },
       });
+      await prisma.user.delete({ where: { id: flow4UserId } }).catch(() => {});
     });
   });
 
@@ -358,7 +385,7 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
           propertyId: testPropertyId,
           roomId: room!.id,
           bedId: bed!.id,
-          tenantUserId: (await prisma.user.findFirst({ where: { role: Role.CUSTOMER_TENANT } }))!.id,
+          tenantUserId: tenantUserId || (await prisma.user.findFirst({ where: { role: Role.CUSTOMER_TENANT } }))!.id,
           checkInDate: new Date(),
           lockExpiresAt: new Date(Date.now() - 60 * 1000), // Expired 1 minute ago
           monthlyRent: room!.monthlyRent,
@@ -376,7 +403,12 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
       });
 
       // Trigger cron/worker bed hold expiration
-      const cronRes = await fetch("http://localhost:3000/api/cron/expire-holds");
+      const cronRes = await fetch("http://localhost:3000/api/cron/expire-holds", {
+        headers: {
+          ...(process.env.CRON_SECRET ? { "x-cron-secret": process.env.CRON_SECRET } : {}),
+          Cookie: `staysphere_token=${adminToken}`,
+        },
+      });
       expect(cronRes.status).toBe(200);
       const cronData = await cronRes.json();
       expect(cronData.success).toBe(true);
@@ -408,7 +440,7 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
           propertyId: testPropertyId,
           roomId: room!.id,
           bedId: room!.beds[0].id,
-          tenantUserId: (await prisma.user.findFirst({ where: { role: Role.CUSTOMER_TENANT } }))!.id,
+          tenantUserId: tenantUserId || (await prisma.user.findFirst({ where: { role: Role.CUSTOMER_TENANT } }))!.id,
           checkInDate: new Date(),
           monthlyRent: room!.monthlyRent,
           bookingAmount: 2000,
@@ -463,7 +495,7 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
           propertyId: testPropertyId,
           roomId: room!.id,
           bedId: bed.id,
-          tenantUserId: (await prisma.user.findFirst({ where: { role: Role.CUSTOMER_TENANT } }))!.id,
+          tenantUserId: tenantUserId || (await prisma.user.findFirst({ where: { role: Role.CUSTOMER_TENANT } }))!.id,
           checkInDate: new Date(Date.now() + 10 * 24 * 3600 * 1000), // 10 days in future
           monthlyRent: room!.monthlyRent,
           bookingAmount: 2000,
@@ -518,7 +550,7 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
           propertyId: testPropertyId,
           roomId: room!.id,
           bedId: bed.id,
-          tenantUserId: (await prisma.user.findFirst({ where: { role: Role.CUSTOMER_TENANT } }))!.id,
+          tenantUserId: tenantUserId || (await prisma.user.findFirst({ where: { role: Role.CUSTOMER_TENANT } }))!.id,
           checkInDate: new Date(Date.now() - 24 * 3600 * 1000), // Yesterday (overdue)
           monthlyRent: room!.monthlyRent,
           bookingAmount: 2000,
@@ -628,7 +660,12 @@ describe("Senior QA Comprehensive Business Flow & E2E Test Suite", () => {
   // FLOW 13: 5-MINUTE PAYMENT RECONCILIATION WORKER (Section 2.4 & 2.6)
   describe("Flow 13: Payment Reconciliation Worker Execution", () => {
     it("successfully runs reconciliation job via cron endpoint", async () => {
-      const res = await fetch("http://localhost:3000/api/cron/reconcile-payments");
+      const res = await fetch("http://localhost:3000/api/cron/reconcile-payments", {
+        headers: {
+          ...(process.env.CRON_SECRET ? { "x-cron-secret": process.env.CRON_SECRET } : {}),
+          Cookie: `staysphere_token=${adminToken}`,
+        },
+      });
       expect(res.status).toBe(200);
       const data = await res.json();
       expect(data.success).toBe(true);

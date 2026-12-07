@@ -8,7 +8,7 @@ export async function GET(req: NextRequest) {
   if (authError) return authError;
 
   try {
-    const result = await releaseExpiredBedHolds();
+    const result = await releaseExpiredBedHolds({ force: true });
     return NextResponse.json({
       success: true,
       releasedCount: result.releasedCount,

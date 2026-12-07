@@ -115,18 +115,43 @@ describe("Admin Portal End-to-End API Suite", () => {
   });
 
   it("returns the complete property inventory, including non-public listings", async () => {
-    const res = await fetch("http://localhost:3000/api/admin/properties", {
-      headers: {
-        Cookie: `staysphere_token=${adminToken}`,
-      },
-    });
-    expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(Array.isArray(data.properties)).toBe(true);
-    expect(data.properties.length).toBeGreaterThan(0);
-    expect(data.counts.ALL).toBeGreaterThanOrEqual(data.properties.length);
-    // The admin queue must be able to see rejected/pending listings, unlike /api/properties.
-    expect(data.properties.some((property: any) => property.verificationStatus !== "APPROVED")).toBe(true);
+    const owner = await prisma.ownerProfile.findFirst();
+    let tempPendingId: string | null = null;
+    if (owner) {
+      const pending = await prisma.pGProperty.create({
+        data: {
+          ownerId: owner.id,
+          name: `Temp Pending Property ${Date.now()}`,
+          slug: `temp-pending-${Date.now()}`,
+          description: "Temporary pending listing for admin inventory E2E verification",
+          genderPreference: "COED",
+          startingRent: 8000,
+          securityDeposit: 15000,
+          isPublished: false,
+          verificationStatus: "PENDING_VERIFICATION",
+        },
+      });
+      tempPendingId = pending.id;
+    }
+
+    try {
+      const res = await fetch("http://localhost:3000/api/admin/properties", {
+        headers: {
+          Cookie: `staysphere_token=${adminToken}`,
+        },
+      });
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(Array.isArray(data.properties)).toBe(true);
+      expect(data.properties.length).toBeGreaterThan(0);
+      expect(data.counts.ALL).toBeGreaterThanOrEqual(data.properties.length);
+      // The admin queue must be able to see rejected/pending listings, unlike /api/properties.
+      expect(data.properties.some((property: any) => property.verificationStatus !== "APPROVED")).toBe(true);
+    } finally {
+      if (tempPendingId) {
+        await prisma.pGProperty.delete({ where: { id: tempPendingId } }).catch(() => {});
+      }
+    }
   });
 
   it("returns daily analytics and occupancy snapshots", async () => {

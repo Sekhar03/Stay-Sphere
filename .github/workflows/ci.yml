@@ -49,6 +49,9 @@ jobs:
           DATABASE_URL: "postgresql://postgres:postgrespassword@localhost:5432/staysphere_test?schema=public"
           DIRECT_URL: "postgresql://postgres:postgrespassword@localhost:5432/staysphere_test?schema=public"
 
+      - name: Type-Check TypeScript
+        run: npx tsc --noEmit
+
       - name: Run Unit Tests
         run: npm run test
         env:
@@ -95,6 +98,8 @@ jobs:
       DIRECT_URL: "postgresql://postgres:postgrespassword@localhost:5432/staysphere_test?schema=public"
       REDIS_URL: "redis://localhost:6379"
       JWT_SECRET: "ci_jwt_secret_token_staysphere_32chars"
+      CRON_SECRET: "ci_cron_secret_staysphere_32chars"
+      CI_MOCK_UPI: "true"
       RAZORPAY_KEY_SECRET: "ci_mock_secret"
       RAZORPAY_WEBHOOK_SECRET: "ci_webhook_secret"
       NEXT_PUBLIC_APP_URL: "http://localhost:3000"

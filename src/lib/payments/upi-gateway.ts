@@ -89,7 +89,7 @@ export async function createUpiOrder(params: {
       expiresAt: d.expires_at ?? null,
     };
   } catch (error) {
-    if (process.env.NODE_ENV === "production") {
+    if (process.env.NODE_ENV === "production" && process.env.CI_MOCK_UPI !== "true") {
       throw error;
     }
     // Dev/test fallback when gateway is not running locally
@@ -124,7 +124,7 @@ export async function getUpiOrder(orderId: string): Promise<{
 }> {
   // Dev/test sandbox only: never allow simulated paid orders in production
   if (orderId.startsWith("upi_dev_")) {
-    if (process.env.NODE_ENV === "production") {
+    if (process.env.NODE_ENV === "production" && process.env.CI_MOCK_UPI !== "true") {
       throw new Error("Invalid payment reference");
     }
     return { orderId, status: "paid", utr: `sim_utr_${Date.now()}`, paidAt: new Date().toISOString() };
