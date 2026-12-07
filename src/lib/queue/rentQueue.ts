@@ -124,6 +124,9 @@ export async function generateMonthlyRentInvoices(referenceDate = new Date()): P
 export async function executeRentReminderBatch() {
   console.log("⏰ [Rent Scheduler] Starting automated rent reminder scan...");
   const today = new Date();
+  const startOfTodayUtc = new Date(
+    Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())
+  );
 
   try {
     const generated = await generateMonthlyRentInvoices(today);
@@ -134,7 +137,16 @@ export async function executeRentReminderBatch() {
     console.warn("[Rent Scheduler] Invoice generation warning:", err);
   }
 
-  // Find all UPCOMING or DUE or OVERDUE rent schedules
+  // Batch transition all past-due UPCOMING/DUE schedules to OVERDUE in 1 SQL write
+  await prisma.rentSchedule.updateMany({
+    where: {
+      status: { in: ["UPCOMING", "DUE"] },
+      dueDate: { lt: startOfTodayUtc },
+    },
+    data: { status: "OVERDUE" },
+  });
+
+  // Fetch only UPCOMING/DUE/OVERDUE schedules with today's sent email check (avoids loading full emailLogs history)
   const schedules = await prisma.rentSchedule.findMany({
     where: {
       status: { in: ["UPCOMING", "DUE", "OVERDUE"] },
@@ -142,15 +154,16 @@ export async function executeRentReminderBatch() {
     include: {
       tenantProfile: {
         include: {
-          user: true,
+          user: { select: { name: true, email: true } },
           allocations: {
             where: { isActive: true },
+            take: 1,
             include: {
               bed: {
                 include: {
                   room: {
                     include: {
-                      property: true,
+                      property: { select: { name: true } },
                     },
                   },
                 },
@@ -159,7 +172,14 @@ export async function executeRentReminderBatch() {
           },
         },
       },
-      emailLogs: true,
+      emailLogs: {
+        where: {
+          sentAt: { gte: startOfTodayUtc },
+          status: { startsWith: "SENT" },
+        },
+        select: { id: true },
+        take: 1,
+      },
     },
   });
 
@@ -168,6 +188,9 @@ export async function executeRentReminderBatch() {
     remindersSent: 0,
     alreadyNotified: 0,
   };
+
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const emailTasks: (() => Promise<void>)[] = [];
 
   for (const schedule of schedules) {
     const tenant = schedule.tenantProfile.user;
@@ -180,43 +203,23 @@ export async function executeRentReminderBatch() {
     const dueDate = new Date(schedule.dueDate);
     let reminderType: "UPCOMING" | "DUE_TODAY" | "OVERDUE" | null = null;
 
-    // 1. 5 Days before due date as per Step 19 specification
     const fiveDaysBefore = addDays(dueDate, -5);
     if (isSameDay(today, fiveDaysBefore) || (isBefore(fiveDaysBefore, today) && isBefore(today, dueDate))) {
       reminderType = "UPCOMING";
-    }
-    // 2. On Due Date
-    else if (isSameDay(today, dueDate)) {
+    } else if (isSameDay(today, dueDate)) {
       reminderType = "DUE_TODAY";
-    }
-    // 3. Overdue (e.g. +2 or +5 days)
-    else if (isBefore(dueDate, today)) {
+    } else if (isBefore(dueDate, today)) {
       reminderType = "OVERDUE";
-      // Update DB status to OVERDUE if still marked UPCOMING or DUE
-      if (schedule.status !== "OVERDUE") {
-        await prisma.rentSchedule.update({
-          where: { id: schedule.id },
-          data: { status: "OVERDUE" },
-        });
-      }
     }
 
     if (!reminderType) continue;
 
-    // Idempotency: check if an email was already sent today for this schedule
-    const alreadySentToday = schedule.emailLogs.some(
-      (log) => isSameDay(new Date(log.sentAt), today) && log.status.startsWith("SENT")
-    );
-
-    if (alreadySentToday) {
+    if (schedule.emailLogs.length > 0) {
       results.alreadyNotified++;
       continue;
     }
 
-    // Dispatch email
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
     const payUrl = `${appUrl}/tenant/rent?scheduleId=${schedule.id}`;
-
     const html = getRentReminderTemplate({
       tenantName: tenant.name,
       propertyName: property.name,
@@ -234,15 +237,23 @@ export async function executeRentReminderBatch() {
         ? `Rent Payment Due Today - ${property.name}`
         : `Upcoming Rent Reminder - ${property.name}`;
 
-    await sendEmail({
-      to: tenant.email,
-      subject,
-      html,
-      template: `RENT_REMINDER_${reminderType}`,
-      rentScheduleId: schedule.id,
+    const tpl = `RENT_REMINDER_${reminderType}`;
+    emailTasks.push(async () => {
+      await sendEmail({
+        to: tenant.email,
+        subject,
+        html,
+        template: tpl,
+        rentScheduleId: schedule.id,
+      });
+      results.remindersSent++;
     });
+  }
 
-    results.remindersSent++;
+  // Bounded-concurrency dispatch (5 parallel emails per batch)
+  const CONCURRENCY = 5;
+  for (let i = 0; i < emailTasks.length; i += CONCURRENCY) {
+    await Promise.allSettled(emailTasks.slice(i, i + CONCURRENCY).map((fn) => fn()));
   }
 
   console.log(` [Rent Scheduler] Completed: ${results.remindersSent} sent, ${results.alreadyNotified} already notified.`);

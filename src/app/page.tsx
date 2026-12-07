@@ -35,7 +35,8 @@ import {
   Navigation,
   LocateFixed,
 } from "lucide-react";
-import ScheduleVisitModal from "@/components/booking/ScheduleVisitModal";
+import PropertyCard from "@/components/property/PropertyCard";
+const ScheduleVisitModal = dynamic(() => import("@/components/booking/ScheduleVisitModal"), { ssr: false });
 import SafeImage from "@/components/ui/SafeImage";
 import CustomSelect from "@/components/ui/CustomSelect";
 import type { GeolocationStatus } from "@/components/maps/MultiPropertyMap";
@@ -439,7 +440,7 @@ export default function HomePage() {
     }
   }, []);
 
-  const toggleShortlist = (id: string) => {
+  const toggleShortlist = useCallback((id: string) => {
     setShortlistIds((prev) => {
       const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
       try {
@@ -449,7 +450,32 @@ export default function HomePage() {
       }
       return next;
     });
-  };
+  }, []);
+
+  const handleToggleAmenities = useCallback((id: string) => {
+    setExpandedAmenities((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+
+  const handleHoverFocus = useCallback((pg: PGPropertySummary) => {
+    setFocusedMapProperty(pg);
+  }, []);
+
+  const handleNavigateCard = useCallback((pg: PGPropertySummary) => {
+    setFocusedMapProperty((curr) => (curr?.id === pg.id ? curr : pg));
+    router.push(`/properties/${pg.id}`);
+  }, [router]);
+
+  const handleOpenVisit = useCallback((pg: PGPropertySummary) => {
+    setSelectedVisitProperty({
+      id: pg.id,
+      name: pg.name,
+      address: `${pg.locality}, ${pg.city}`,
+    });
+  }, []);
+
+  const handleOpenMenu = useCallback((pg: PGPropertySummary) => {
+    setSelectedMenuProperty(pg);
+  }, []);
 
   // Visit modal state
   const [selectedVisitProperty, setSelectedVisitProperty] = useState<{
@@ -709,6 +735,8 @@ export default function HomePage() {
                 <img
                   src="/images/hero-poster.jpg"
                   alt="StaySphere Move-In Ready Verified PG Rooms"
+                  fetchPriority="high"
+                  decoding="async"
                   className="w-full h-52 sm:h-64 object-cover"
                 />
                 <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0f172a]/85 via-transparent to-transparent" />
@@ -1116,306 +1144,26 @@ export default function HomePage() {
                   ? "grid grid-cols-1 md:grid-cols-2 gap-4"
                   : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
                 }>
-                  {displayedProperties.map((pg, index) => {
-                    const isFocusedOnMap = viewMode === "split" && focusedMapProperty?.id === pg.id;
-                    const userDistance = userCommuteById.get(pg.id) ?? null;
-                    return (
-                    <div
+                  {displayedProperties.map((pg, index) => (
+                    <PropertyCard
                       key={pg.id}
-                      id={`property-card-${pg.id}`}
-                      role="link"
-                      tabIndex={0}
-                      className={`apple-card overflow-hidden flex flex-col cursor-pointer transition-shadow ${
-                        isFocusedOnMap ? "ring-2 ring-[#0071e3] border-[#0071e3]" : ""
-                      }`}
-                      style={{
-                        animation: `staggerIn 260ms var(--ease-out) ${Math.min(index * 35, 300)}ms both`,
-                      }}
-                      onMouseEnter={() => {
-                        if (viewMode === "split") setFocusedMapProperty(pg);
-                      }}
-                      onClick={() => {
-                        if (viewMode === "split") setFocusedMapProperty(pg);
-                        router.push(`/properties/${pg.id}`);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          router.push(`/properties/${pg.id}`);
-                        }
-                      }}
-                    >
-                {/* Photo & Badges */}
-                <div className={`relative w-full bg-slate-100 overflow-hidden ${viewMode === "split" ? "h-40" : "h-52"}`}>
-                  <SafeImage
-                    src={
-                      pg.featuredImage ||
-                      pg.images?.[0] ||
-                      "https://images.unsplash.com/photo-1555854877-bab0e564b8d5?auto=format&fit=crop&w=800&q=80"
-                    }
-                    variants={pg.variants}
-                    blurData={pg.blurData}
-                    alt={pg.name}
-                    fill
-                    className="w-full h-full object-cover"
-                  />
-
-                  {/* Badges */}
-                  <div className="absolute top-3 left-3 flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-900/85 text-white border border-white/20 shadow-xs">
-                      {pg.propertyType === "FLAT"
-                        ? "Flat"
-                        : pg.propertyType === "HOSTEL"
-                        ? "Hostel"
-                        : "PG Living"}
-                    </span>
-                    <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-900/85 text-white border border-white/20 shadow-xs">
-                      {pg.genderCategory === "BOYS" || pg.genderCategory === "MALE"
-                        ? "Male"
-                        : pg.genderCategory === "GIRLS" || pg.genderCategory === "FEMALE"
-                        ? "Female"
-                        : "Unisex"}
-                    </span>
-                    <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/95 text-slate-800 border border-black/[0.08] shadow-xs flex items-center gap-1">
-                      <Shield className="w-3 h-3 text-emerald-600" />
-                      Verified
-                    </span>
-                  </div>
-
-                  {/* Heart / Shortlist button */}
-                  <button
-                    type="button"
-                    onClick={(e) => { e.stopPropagation(); toggleShortlist(pg.id); }}
-                    className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/90 hover:bg-white flex items-center justify-center shadow-sm border border-black/[0.08] transition-colors cursor-pointer"
-                    title={shortlistIds.includes(pg.id) ? "Remove from shortlist" : "Add to shortlist"}
-                  >
-                    <Heart
-                      className={`w-4 h-4 transition-colors ${shortlistIds.includes(pg.id) ? "fill-rose-500 text-rose-500" : "text-slate-400"}`}
+                      pg={pg}
+                      index={index}
+                      viewMode={viewMode}
+                      isFocusedOnMap={viewMode === "split" && focusedMapProperty?.id === pg.id}
+                      isShortlisted={shortlistIds.includes(pg.id)}
+                      isExpandedAmenities={Boolean(expandedAmenities[pg.id])}
+                      userDistance={userCommuteById.get(pg.id) ?? null}
+                      landmarkCommute={landmarkCommuteById.get(pg.id) ?? null}
+                      landmarkShortLabel={selectedLandmark ? selectedLandmark.label.split(",")[0] : undefined}
+                      onToggleShortlist={toggleShortlist}
+                      onToggleAmenities={handleToggleAmenities}
+                      onHoverFocus={handleHoverFocus}
+                      onNavigate={handleNavigateCard}
+                      onOpenVisit={handleOpenVisit}
+                      onOpenMenu={handleOpenMenu}
                     />
-                  </button>
-
-                  {/* Bottom-right compact media & tour pill */}
-                  <div className="absolute bottom-2.5 right-2.5 bg-slate-900/85 backdrop-blur-xs text-white text-[10px] font-medium px-2.5 py-1 rounded-full border border-white/20 shadow-xs inline-flex items-center gap-1.5">
-                    {pg.hasVirtualTour && (
-                      <>
-                        <Compass className="w-3 h-3 text-sky-400" />
-                        <span>360°</span>
-                        <span className="text-white/40">·</span>
-                      </>
-                    )}
-                    <span>{pg.images?.length || 1} photo{(pg.images?.length || 1) !== 1 ? "s" : ""}</span>
-                  </div>
-                </div>
-
-                {/* Content */}
-                <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-                  <div>
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="flex items-center gap-1">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        {pg.locality ? `${pg.locality}, ${pg.city}` : pg.city}
-                      </span>
-                      {pg.averageRating > 0 && (
-                        <span className="flex items-center gap-1 text-slate-700 font-medium">
-                          <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                          <span className="tabular-nums">{pg.averageRating.toFixed(1)}</span>
-                          <span className="text-slate-400 font-normal">
-                            ({pg.reviewCount})
-                          </span>
-                        </span>
-                      )}
-                    </div>
-
-                    <h3 className="text-sm font-semibold text-slate-900 mt-1">
-                      {pg.name}
-                    </h3>
-
-                      {pg.tagline && (
-                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
-                          {pg.tagline}
-                        </p>
-                      )}
-                      {userDistance && (
-                        <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[#0071e3] text-[11px] font-medium">
-                            <LocateFixed className="w-3 h-3 shrink-0" />
-                            <span>
-                              {userDistance.distanceKm} km from you · ~{userDistance.durationMinutes} min
-                            </span>
-                          </span>
-                          {index === 0 && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold">
-                              Nearest stay
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {selectedLandmark && landmarkCommuteById.has(pg.id) && (() => {
-                        const commute = landmarkCommuteById.get(pg.id)!;
-                        return (
-                          <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-medium">
-                            <Navigation className="w-3 h-3 text-blue-600 shrink-0" />
-                            <span>
-                              ~{commute.durationMinutes} mins · {commute.distanceKm} km from {selectedLandmark.label.split(",")[0]}
-                            </span>
-                          </div>
-                        );
-                      })()}
-                    </div>
-
-                  {/* 1. Facilities & Amenities (clean bullet list with working expand/collapse) */}
-                  {pg.amenities && pg.amenities.length > 0 && (() => {
-                    const isExpanded = Boolean(expandedAmenities[pg.id]);
-                    const visibleAmenities = isExpanded ? pg.amenities : pg.amenities.slice(0, 4);
-                    const remainingCount = pg.amenities.length - 4;
-                    return (
-                      <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
-                        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-600">
-                          {visibleAmenities.map((a, aIdx) => {
-                            const cleanLabel = a.name.replace(/\s*\([^)]*\)/g, "").trim();
-                            return (
-                              <li key={aIdx} title={a.name} className="flex items-start gap-1.5 min-w-0">
-                                <span className="mt-1.5 w-1 h-1 rounded-full bg-slate-400 shrink-0" aria-hidden="true" />
-                                <span className="leading-snug text-slate-700">{cleanLabel}</span>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        {remainingCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedAmenities((prev) => ({ ...prev, [pg.id]: !isExpanded }));
-                            }}
-                            className="text-[11px] font-medium text-[#0071e3] hover:text-[#005bb5] hover:underline cursor-pointer inline-flex items-center"
-                          >
-                            {isExpanded ? "Show less" : `+${remainingCount} more`}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  {/* 2. Stay & Dining Specs (clean unified card block) */}
-                  {((pg.rooms && pg.rooms.length > 0) || pg.foodIncluded) && (
-                    <div className="rounded-xl bg-slate-50/90 border border-slate-200/80 divide-y divide-slate-200/70 text-[11px]">
-                      {pg.rooms && pg.rooms.length > 0 && (
-                        <div className="px-3 py-2 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 font-semibold text-slate-800">
-                              <BedDouble className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                              <span>
-                                {Array.from(new Set(pg.rooms.map((r: any) => titleCase(r.sharingType)))).join(", ")} Sharing
-                              </span>
-                            </span>
-                            <span className="text-slate-500 font-medium text-[11px] tabular-nums shrink-0">
-                              {pg.rooms.length} room{pg.rooms.length !== 1 ? "s" : ""}
-                              {(() => {
-                                const floors = Array.from(new Set(pg.rooms.map((r: any) => r.floorNumber))).sort();
-                                if (floors.length === 0) return "";
-                                return ` · ${floors.map((f: any) => f === 0 ? "Ground" : `Floor ${f}`).join(", ")}`;
-                              })()}
-                            </span>
-                          </div>
-                          {(pg.rooms.some((r: any) => r.hasAttachedBath) ||
-                            pg.rooms.some((r: any) => r.hasBalcony) ||
-                            pg.rooms.some((r: any) => r.hasAirCondition)) && (
-                            <div className="flex flex-wrap gap-1.5 text-[10px] text-slate-600">
-                              {pg.rooms.some((r: any) => r.hasAttachedBath) && (
-                                <span className="px-1.5 py-0.5 rounded-[5px] bg-white border border-slate-200/90 font-medium">
-                                  Attached Bath
-                                </span>
-                              )}
-                              {pg.rooms.some((r: any) => r.hasBalcony) && (
-                                <span className="px-1.5 py-0.5 rounded-[5px] bg-white border border-slate-200/90 font-medium">
-                                  Balcony
-                                </span>
-                              )}
-                              {pg.rooms.some((r: any) => r.hasAirCondition) && (
-                                <span className="px-1.5 py-0.5 rounded-[5px] bg-white border border-slate-200/90 font-medium">
-                                  AC Room
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {pg.foodIncluded && (
-                        <div className="px-3 py-2 flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 text-slate-700 font-medium">
-                            <Utensils className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                            <span>Meals: <strong className="font-semibold text-slate-900">{titleCase(pg.foodOption || "THREE_MEALS")}</strong></span>
-                          </div>
-                          {Object.keys(pg.menuItems || {}).some(
-                            (k) => Array.isArray((pg.menuItems as any)[k]) && (pg.menuItems as any)[k].length > 0
-                          ) && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedMenuProperty(pg);
-                              }}
-                              className="text-[11px] font-semibold text-[#0071e3] hover:text-[#005bb5] hover:underline transition-colors cursor-pointer shrink-0"
-                            >
-                              View menu
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* 3. Commercial Terms */}
-                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                    <span>Deposit <strong className="font-semibold text-slate-700 tabular-nums">₹{pg.securityDeposit.toLocaleString("en-IN")}</strong></span>
-                    <span>Notice <strong className="font-semibold text-slate-700">{pg.noticePeriodDays || 30}d</strong></span>
-                    {pg.gateClosingTime && <span>Gate <strong className="font-semibold text-slate-700">{pg.gateClosingTime}</strong></span>}
-                  </div>
-
-                  {/* Pricing and Action */}
-                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <div>
-                      <span className="text-[11px] text-slate-400 block leading-tight">Starting</span>
-                      <p className="text-base font-semibold text-slate-900 tabular-nums">
-                        ₹{pg.startingPrice?.toLocaleString("en-IN")}
-                        <span className="text-xs font-normal text-slate-500"> / mo</span>
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedVisitProperty({
-                            id: pg.id,
-                            name: pg.name,
-                            address: `${pg.locality}, ${pg.city}`,
-                          });
-                        }}
-                        className="btn-press py-1.5 px-3.5 bg-black/[0.04] hover:bg-black/[0.08] text-slate-700 text-xs font-medium rounded-full transition-all inline-flex items-center gap-1.5"
-                        title="Schedule free physical visit"
-                      >
-                        <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                        <span className="hidden sm:inline">Visit</span>
-                      </button>
-
-                      <Link
-                        href={`/properties/${pg.id}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="apple-btn-primary inline-flex items-center gap-1.5 py-1.5 px-4 text-xs font-medium rounded-full btn-press"
-                      >
-                        <span>Reserve</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-            })}
+                  ))}
                 </div>
               </div>
 

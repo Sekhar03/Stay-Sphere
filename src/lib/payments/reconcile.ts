@@ -3,9 +3,9 @@ import { getUpiOrder } from "@/lib/payments/upi-gateway";
 import { PaymentStatus, BookingStatus, BedStatus } from "@/lib/constants";
 
 /**
- * 5-Minute Payment Reconciliation Worker (Section 2.4 & 2.6 of System Design)
- * Scans pending payments older than 10 minutes and reconciles their real status with the payment gateway.
- * Eliminates lost confirmations when user browser closes or webhook delivery is delayed.
+ * 5-Minute Payment Reconciliation Worker
+ * Scans oldest pending payments first (FIFO avoids starvation when >50 exist)
+ * and processes gateway checks in bounded concurrency batches of 5.
  */
 export async function reconcilePendingPayments(): Promise<{
   scanned: number;
@@ -19,13 +19,17 @@ export async function reconcilePendingPayments(): Promise<{
     where: {
       status: PaymentStatus.PENDING,
       createdAt: { lte: tenMinutesAgo },
+      razorpayOrderId: { not: null },
     },
-    include: {
+    select: {
+      id: true,
+      razorpayOrderId: true,
+      bookingId: true,
       booking: {
-        include: { bed: true, room: true },
+        select: { id: true, bedId: true },
       },
-      invoice: true,
     },
+    orderBy: { createdAt: "asc" },
     take: 50,
   });
 
@@ -36,65 +40,72 @@ export async function reconcilePendingPayments(): Promise<{
     stillPending: 0,
   };
 
-  for (const payment of pendingPayments) {
-    if (!payment.razorpayOrderId) continue;
+  if (pendingPayments.length === 0) return result;
 
-    try {
-      const { status, utr } = await getUpiOrder(payment.razorpayOrderId);
+  const CONCURRENCY = 5;
+  for (let i = 0; i < pendingPayments.length; i += CONCURRENCY) {
+    const batch = pendingPayments.slice(i, i + CONCURRENCY);
+    await Promise.allSettled(
+      batch.map(async (payment) => {
+        if (!payment.razorpayOrderId) return;
+        try {
+          const { status, utr } = await getUpiOrder(payment.razorpayOrderId);
 
-      if (status === "paid") {
-        await prisma.$transaction(async (tx) => {
-          // 1. Idempotently update payment status to SUCCESS
-          await tx.payment.update({
-            where: { id: payment.id },
-            data: {
-              status: PaymentStatus.SUCCESS,
-              razorpayPaymentId: utr || `recon_${Date.now()}`,
-              razorpaySignature: "reconciliation-verified",
-            },
-          });
-
-          // 2. If attached to a booking, confirm the booking
-          if (payment.bookingId && payment.booking) {
-            await tx.booking.update({
-              where: { id: payment.bookingId },
-              data: { status: BookingStatus.CONFIRMED },
-            });
-
-            // 3. Late payment check: If bed is still available, reserve it
-            if (payment.booking.bedId) {
-              const bed = await tx.bed.findUnique({
-                where: { id: payment.booking.bedId },
+          if (status === "paid") {
+            await prisma.$transaction(async (tx) => {
+              const updated = await tx.payment.updateMany({
+                where: { id: payment.id, status: PaymentStatus.PENDING },
+                data: {
+                  status: PaymentStatus.SUCCESS,
+                  razorpayPaymentId: utr || `recon_${Date.now()}`,
+                  razorpaySignature: "reconciliation-verified",
+                },
               });
+              if (updated.count === 0) return;
 
-              if (bed && (bed.status === BedStatus.AVAILABLE || bed.status === BedStatus.RESERVED)) {
-                await tx.bed.update({
-                  where: { id: bed.id },
-                  data: { status: BedStatus.RESERVED },
+              if (payment.bookingId && payment.booking) {
+                await tx.booking.update({
+                  where: { id: payment.bookingId },
+                  data: { status: BookingStatus.CONFIRMED },
                 });
-              } else {
-                // Bed was occupied by someone else in the meantime -> mark refund needed
-                console.warn(`[Reconciliation] Late payment on re-allocated bed ${payment.booking.bedId}. Scheduling automatic refund.`);
+
+                if (payment.booking.bedId) {
+                  const bedRes = await tx.bed.updateMany({
+                    where: {
+                      id: payment.booking.bedId,
+                      status: { in: [BedStatus.AVAILABLE, BedStatus.RESERVED] },
+                    },
+                    data: { status: BedStatus.RESERVED },
+                  });
+                  if (bedRes.count === 0) {
+                    console.warn(
+                      `[Reconciliation] Late payment on re-allocated bed ${payment.booking.bedId}. Scheduling automatic refund.`
+                    );
+                  }
+                }
               }
-            }
+            });
+            result.confirmed++;
+          } else if (status === "failed" || status === "expired") {
+            await prisma.payment.updateMany({
+              where: { id: payment.id, status: PaymentStatus.PENDING },
+              data: {
+                status: PaymentStatus.FAILED,
+                failureReason: `Reconciliation detected gateway status: ${status}`,
+              },
+            });
+            result.failed++;
+          } else {
+            result.stillPending++;
           }
-        });
-        result.confirmed++;
-      } else if (status === "failed" || status === "expired") {
-        await prisma.payment.update({
-          where: { id: payment.id },
-          data: {
-            status: PaymentStatus.FAILED,
-            failureReason: `Reconciliation detected gateway status: ${status}`,
-          },
-        });
-        result.failed++;
-      } else {
-        result.stillPending++;
-      }
-    } catch (err) {
-      console.error(`[Reconciliation] Failed to check status for order ${payment.razorpayOrderId}:`, err);
-    }
+        } catch (err) {
+          console.error(
+            `[Reconciliation] Failed to check status for order ${payment.razorpayOrderId}:`,
+            err
+          );
+        }
+      })
+    );
   }
 
   return result;

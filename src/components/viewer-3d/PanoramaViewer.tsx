@@ -57,8 +57,13 @@ export default function PanoramaViewer({
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(75, width / height, 1, 1100);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(window.devicePixelRatio);
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: "high-performance",
+    });
+    // Cap pixel ratio at 2x to cut GPU fragment fill-rate up to 4x on high-DPI phones
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
@@ -79,11 +84,24 @@ export default function PanoramaViewer({
     let onPointerDownLat = 0;
     let phi = 0;
     let theta = 0;
+    let needsRender = true;
+    let isVisible = true;
+    let animationFrameId = 0;
+    let disposed = false;
+
+    const scheduleFrame = () => {
+      if (disposed || !isVisible || document.hidden) return;
+      needsRender = true;
+      if (!animationFrameId) {
+        animationFrameId = requestAnimationFrame(renderFrame);
+      }
+    };
 
     const texture = textureLoader.load(
       panoramaUrl,
       () => {
         setIsLoading(false);
+        scheduleFrame();
       },
       undefined,
       (err) => {
@@ -98,7 +116,7 @@ export default function PanoramaViewer({
     scene.add(mesh);
 
     // 3. Hotspots
-    const hotspotObjects: { mesh: THREE.Mesh; data: TourHotspot }[] = [];
+    const hotspotObjects: { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.Material; data: TourHotspot }[] = [];
     hotspots.forEach((spot) => {
       // Convert pitch and yaw to 3D Cartesian coordinates inside sphere
       const phiRad = THREE.MathUtils.degToRad(90 - spot.pitch);
@@ -121,7 +139,7 @@ export default function PanoramaViewer({
       markerMesh.position.set(x, y, z);
       markerMesh.lookAt(0, 0, 0);
       scene.add(markerMesh);
-      hotspotObjects.push({ mesh: markerMesh, data: spot });
+      hotspotObjects.push({ mesh: markerMesh, geo: markerGeo, mat: markerMat, data: spot });
     });
 
     // 4. Mouse / Touch Interactions
@@ -131,12 +149,14 @@ export default function PanoramaViewer({
       onPointerDownMouseY = event.clientY;
       onPointerDownLon = lon;
       onPointerDownLat = lat;
+      scheduleFrame();
     };
 
     const onPointerMove = (event: PointerEvent) => {
       if (!isUserInteracting) return;
       lon = (onPointerDownMouseX - event.clientX) * 0.15 + onPointerDownLon;
       lat = (event.clientY - onPointerDownMouseY) * 0.15 + onPointerDownLat;
+      scheduleFrame();
     };
 
     const onPointerUp = () => {
@@ -147,6 +167,7 @@ export default function PanoramaViewer({
       const fov = camera.fov + event.deltaY * 0.05;
       camera.fov = THREE.MathUtils.clamp(fov, 30, 95);
       camera.updateProjectionMatrix();
+      scheduleFrame();
     };
 
     const onPointerClick = (event: MouseEvent) => {
@@ -173,15 +194,16 @@ export default function PanoramaViewer({
 
     const domElement = renderer.domElement;
     domElement.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    domElement.addEventListener("wheel", onWheel);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    domElement.addEventListener("wheel", onWheel, { passive: true });
     domElement.addEventListener("click", onPointerClick);
 
-    // 5. Animation loop
-    let animationFrameId: number;
-    const animate = () => {
-      animationFrameId = requestAnimationFrame(animate);
+    // 5. On-demand dirty-flag render loop (0% GPU/CPU when idle or offscreen)
+    const renderFrame = () => {
+      animationFrameId = 0;
+      if (disposed || !isVisible || document.hidden || !needsRender) return;
+      needsRender = false;
 
       lat = Math.max(-85, Math.min(85, lat));
       phi = THREE.MathUtils.degToRad(90 - lat);
@@ -193,28 +215,57 @@ export default function PanoramaViewer({
 
       camera.lookAt(targetX, targetY, targetZ);
       renderer.render(scene, camera);
+
+      if (isUserInteracting) {
+        needsRender = true;
+        animationFrameId = requestAnimationFrame(renderFrame);
+      }
     };
-    animate();
+    scheduleFrame();
+
+    // Pause rendering when scrolled offscreen or tab is hidden
+    const io =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver((entries) => {
+            isVisible = Boolean(entries[0]?.isIntersecting);
+            if (isVisible) scheduleFrame();
+          })
+        : null;
+    io?.observe(container);
+
+    const onVisibilityChange = () => {
+      if (!document.hidden && isVisible) scheduleFrame();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     // Resize handling
     const handleResize = () => {
       if (!container) return;
       const w = container.clientWidth;
       const h = container.clientHeight;
+      if (w <= 0 || h <= 0) return;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      scheduleFrame();
     };
     window.addEventListener("resize", handleResize);
 
     return () => {
-      cancelAnimationFrame(animationFrameId);
+      disposed = true;
+      if (animationFrameId) cancelAnimationFrame(animationFrameId);
+      io?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       domElement.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       domElement.removeEventListener("wheel", onWheel);
       domElement.removeEventListener("click", onPointerClick);
       window.removeEventListener("resize", handleResize);
+      hotspotObjects.forEach((h) => {
+        h.geo.dispose();
+        h.mat.dispose();
+      });
       geometry.dispose();
       material.dispose();
       texture.dispose();

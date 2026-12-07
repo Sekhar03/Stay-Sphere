@@ -159,6 +159,7 @@ model PGProperty {
 
   @@index([ownerId])
   @@index([isPublished, verificationStatus])
+  @@index([isPublished, verificationStatus, createdAt])
   @@index([genderPreference])
 }
 
@@ -350,6 +351,7 @@ model Booking {
   @@index([propertyId])
   @@index([tenantUserId])
   @@index([status])
+  @@index([status, lockExpiresAt])
 }
 
 model BookingStatusHistory {
@@ -459,6 +461,7 @@ model Payment {
   updatedAt          DateTime  @updatedAt
 
   @@index([status])
+  @@index([status, createdAt])
   @@index([razorpayOrderId])
   @@index([bookingId])
   @@index([invoiceId])
@@ -563,6 +566,7 @@ model EmailLog {
 
   @@index([recipientEmail])
   @@index([rentScheduleId])
+  @@index([rentScheduleId, sentAt])
 }
 
 model AuditLog {

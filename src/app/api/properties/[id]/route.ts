@@ -6,6 +6,7 @@ import { getServerSession } from "@/lib/auth/jwt";
 import { canManageProperty } from "@/lib/auth/ownership";
 import { PropertyVerificationStatus, Role } from "@/lib/constants";
 import { releaseExpiredBedHolds } from "@/lib/bookings/bedHoldManager";
+import { getOrComputeCached, invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function GET(
   req: NextRequest,
@@ -14,96 +15,116 @@ export async function GET(
   try {
     const { id } = await params;
 
-    // Fulfill Step 13/15: Real-time cleanup of expired 15-minute bed locks
+    // Cooldown-gated sweep avoids hammering Postgres on every detail page load
     await releaseExpiredBedHolds();
 
-    const property = await prisma.pGProperty.findFirst({
-      where: {
-        OR: [{ id }, { slug: id }],
-      },
-      include: {
-        address: true,
-        owner: {
-          select: {
-            id: true,
-            companyName: true,
-            isKycVerified: true,
-            user: {
-              select: {
-                id: true,
-                name: true,
-                phone: true,
-                avatarUrl: true,
+    const cacheKey = `property:detail:${id}`;
+    const { value: cachedResult, cacheHit } = await getOrComputeCached<{
+      property: any;
+      isPublic: boolean;
+    } | null>(cacheKey, 30, async () => {
+      const property = await prisma.pGProperty.findFirst({
+        where: {
+          OR: [{ id }, { slug: id }],
+        },
+        include: {
+          address: true,
+          owner: {
+            select: {
+              id: true,
+              companyName: true,
+              isKycVerified: true,
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  phone: true,
+                  avatarUrl: true,
+                },
               },
             },
           },
-        },
-        propertyAmenities: {
-          include: {
-            amenity: true,
-          },
-        },
-        media: {
-          orderBy: { sortOrder: "asc" },
-        },
-        mediaItems: {
-          where: { status: "READY", deletedAt: null },
-          orderBy: { sortOrder: "asc" },
-        },
-        virtualTours: {
-          orderBy: { sortOrder: "asc" },
-          include: {
-            room: true,
-          },
-        },
-        rooms: {
-          where: { isActive: true },
-          include: {
-            beds: true,
-          },
-          orderBy: { monthlyRent: "asc" },
-        },
-        reviews: {
-          where: { isApproved: true },
-          include: {
-            user: {
-              select: {
-                name: true,
-                avatarUrl: true,
-              },
+          propertyAmenities: {
+            include: {
+              amenity: true,
             },
           },
-          orderBy: { createdAt: "desc" },
+          media: {
+            orderBy: { sortOrder: "asc" },
+          },
+          mediaItems: {
+            where: { status: "READY", deletedAt: null },
+            orderBy: { sortOrder: "asc" },
+          },
+          virtualTours: {
+            orderBy: { sortOrder: "asc" },
+            include: {
+              room: true,
+            },
+          },
+          rooms: {
+            where: { isActive: true },
+            include: {
+              beds: true,
+            },
+            orderBy: { monthlyRent: "asc" },
+          },
+          reviews: {
+            where: { isApproved: true },
+            include: {
+              user: {
+                select: {
+                  name: true,
+                  avatarUrl: true,
+                },
+              },
+            },
+            orderBy: { createdAt: "desc" },
+          },
         },
-      },
+      });
+
+      if (!property) return null;
+
+      const ratingsCount = property.reviews.length;
+      const avgRating =
+        ratingsCount > 0
+          ? property.reviews.reduce((acc, r) => acc + r.rating, 0) / ratingsCount
+          : 0;
+
+      const isPublic =
+        Boolean(property.isPublished) &&
+        property.verificationStatus === PropertyVerificationStatus.APPROVED;
+
+      return {
+        isPublic,
+        property: {
+          ...property,
+          avgRating: parseFloat(avgRating.toFixed(1)),
+          reviewCount: ratingsCount,
+        },
+      };
     });
 
-    if (!property) {
+    if (!cachedResult) {
       return NextResponse.json({ error: "Property not found" }, { status: 404 });
     }
 
-    // Hide unpublished or unapproved listings from public viewers
-    if (!property.isPublished || property.verificationStatus !== PropertyVerificationStatus.APPROVED) {
+    if (!cachedResult.isPublic) {
       const session = await getServerSession();
-      const canViewUnpublished = session ? await canManageProperty(session, property.id) : false;
+      const canViewUnpublished = session
+        ? await canManageProperty(session, cachedResult.property.id)
+        : false;
       if (!canViewUnpublished) {
         return NextResponse.json({ error: "Property not found" }, { status: 404 });
       }
+      return NextResponse.json({ property: cachedResult.property });
     }
 
-    const ratingsCount = property.reviews.length;
-    const avgRating =
-      ratingsCount > 0
-        ? property.reviews.reduce((acc, r) => acc + r.rating, 0) / ratingsCount
-        : 0;
-
-    return NextResponse.json({
-      property: {
-        ...property,
-        avgRating: parseFloat(avgRating.toFixed(1)),
-        reviewCount: ratingsCount,
-      },
-    });
+    const res = NextResponse.json({ property: cachedResult.property });
+    res.headers.set("Cache-Control", "public, s-maxage=30, stale-while-revalidate=30");
+    res.headers.set("X-Cache", cacheHit ? "HIT" : "MISS");
+    return res;
   } catch (error) {
     console.error("Fetch property detail error:", error);
     return NextResponse.json({ error: "Failed to fetch property details" }, { status: 500 });
@@ -142,6 +163,10 @@ export async function DELETE(
     }
 
     await prisma.pGProperty.delete({ where: { id } });
+    await Promise.all([
+      invalidateCachePrefix(`property:detail:${id}`),
+      invalidateCachePrefix("properties:list:"),
+    ]);
 
     return NextResponse.json({ message: "Property deleted successfully" });
   } catch (error) {

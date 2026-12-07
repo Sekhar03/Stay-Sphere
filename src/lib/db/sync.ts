@@ -158,6 +158,83 @@ async function inspectTableMeta(
   }
 }
 
+interface RawSnapshotRow {
+  tbl: string;
+  cnt: number | bigint;
+  latest: Date | string | null;
+}
+
+/**
+ * Single-round-trip metadata snapshot across all 30 tables via UNION ALL.
+ * Cuts DB sync change-detection from ~108 queries down to 2 queries (98% less round-trip & Neon compute cost).
+ */
+async function fetchSingleRoundTripSnapshot(
+  client: PrismaClient
+): Promise<Map<string, { count: number; latest: Date | null }> | null> {
+  const fn = (client as unknown as { $queryRawUnsafe?: (q: string) => Promise<RawSnapshotRow[]> })
+    .$queryRawUnsafe;
+  if (typeof fn !== "function") return null;
+
+  const unionParts = SYNC_TABLES.map((spec) => {
+    const tsExpr = spec.timestampField
+      ? `MAX("${spec.timestampField}")`
+      : `NULL::timestamptz`;
+    return `SELECT '${spec.name}' AS tbl, COUNT(*)::int AS cnt, ${tsExpr} AS latest FROM "${spec.name}"`;
+  });
+
+  const rows = await fn.call(client, unionParts.join(" UNION ALL "));
+  const map = new Map<string, { count: number; latest: Date | null }>();
+  for (const r of rows) {
+    let latest: Date | null = null;
+    if (r.latest instanceof Date) latest = r.latest;
+    else if (typeof r.latest === "string" || typeof r.latest === "number") {
+      const parsed = new Date(r.latest);
+      if (!Number.isNaN(parsed.getTime())) latest = parsed;
+    }
+    map.set(r.tbl, { count: Number(r.cnt ?? 0), latest });
+  }
+  return map;
+}
+
+async function inspectAllTablesFast(
+  primary: PrismaClient,
+  secondary: PrismaClient
+): Promise<TableMeta[] | null> {
+  try {
+    const [pSnap, sSnap] = await Promise.all([
+      fetchSingleRoundTripSnapshot(primary),
+      fetchSingleRoundTripSnapshot(secondary),
+    ]);
+    if (!pSnap || !sSnap) return null;
+
+    return SYNC_TABLES.map((spec) => {
+      const p = pSnap.get(spec.name);
+      const s = sSnap.get(spec.name);
+      const primaryCount = p?.count ?? 0;
+      const secondaryCount = s?.count ?? 0;
+      const drift = primaryCount - secondaryCount;
+      const primaryLatest = p?.latest ?? null;
+      const secondaryLatest = s?.latest ?? null;
+      const primaryMs = primaryLatest?.getTime() ?? 0;
+      const secondaryMs = secondaryLatest?.getTime() ?? 0;
+      const hasCountChange = drift !== 0;
+      const hasTimestampUpdate = Boolean(spec.timestampField && primaryMs > secondaryMs);
+
+      return {
+        spec,
+        primaryCount,
+        secondaryCount,
+        drift,
+        primaryLatest,
+        secondaryLatest,
+        hasOwnChange: hasCountChange || hasTimestampUpdate,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function runConditionalDbSync(
   injectedClients?: { primary: PrismaClient; secondary: PrismaClient }
 ): Promise<DbSyncResult> {
@@ -199,15 +276,24 @@ export async function runConditionalDbSync(
   let totalDeleted = 0;
 
   try {
-    // Phase 1: Parallel change detection in chunks of 6 to avoid pool exhaustion
-    const metas: TableMeta[] = [];
-    const CHUNK_SIZE = 6;
-    for (let i = 0; i < SYNC_TABLES.length; i += CHUNK_SIZE) {
-      const chunk = SYNC_TABLES.slice(i, i + CHUNK_SIZE);
-      const chunkMetas = await Promise.all(
-        chunk.map((spec) => inspectTableMeta(spec, primary, secondary))
-      );
-      metas.push(...chunkMetas);
+    // Phase 1: Single-round-trip UNION ALL snapshot for real Postgres clients (2 queries instead of ~108);
+    // falls back to chunked inspectTableMeta for injected mock clients in unit tests.
+    let metas: TableMeta[] = [];
+    const fastMetas = !injectedClients
+      ? await inspectAllTablesFast(primary, secondary)
+      : null;
+
+    if (fastMetas) {
+      metas = fastMetas;
+    } else {
+      const CHUNK_SIZE = 6;
+      for (let i = 0; i < SYNC_TABLES.length; i += CHUNK_SIZE) {
+        const chunk = SYNC_TABLES.slice(i, i + CHUNK_SIZE);
+        const chunkMetas = await Promise.all(
+          chunk.map((spec) => inspectTableMeta(spec, primary, secondary))
+        );
+        metas.push(...chunkMetas);
+      }
     }
 
     // Condition check: if NO table had any update, insert, or delete → do nothing

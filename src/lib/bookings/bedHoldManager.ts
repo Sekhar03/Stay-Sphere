@@ -1,89 +1,109 @@
 import prisma from "@/lib/db/prisma";
 import { BedStatus, BookingStatus } from "@/lib/constants";
 
+const SWEEP_COOLDOWN_MS = 45_000;
+let lastSweepAt = 0;
+let inflightSweep: Promise<{ releasedCount: number; expiredBookings: string[] }> | null = null;
+
 /**
  * Checks for and releases beds that were held/reserved for payment
  * but whose 15-minute checkout window has elapsed without confirmed payment.
- * Uses guarded Compare-And-Swap updates so concurrent webhook confirmations are never overwritten.
+ * Cost optimization:
+ * - Cooldown + singleflight coalescing prevents N concurrent page loads from hitting DB.
+ * - Uses guarded bulk updates inside a transaction to avoid per-booking round-trips.
  */
-export async function releaseExpiredBedHolds(): Promise<{
+export async function releaseExpiredBedHolds(options?: {
+  force?: boolean;
+}): Promise<{
   releasedCount: number;
   expiredBookings: string[];
 }> {
-  const now = new Date();
-
-  const expiredBookings = await prisma.booking.findMany({
-    where: {
-      status: BookingStatus.AWAITING_PAYMENT,
-      lockExpiresAt: {
-        lte: now,
-      },
-    },
-    select: {
-      id: true,
-      bookingReference: true,
-      bedId: true,
-      status: true,
-    },
-  });
-
-  if (expiredBookings.length === 0) {
+  const nowMs = Date.now();
+  if (!options?.force && nowMs - lastSweepAt < SWEEP_COOLDOWN_MS) {
     return { releasedCount: 0, expiredBookings: [] };
   }
 
-  let releasedCount = 0;
-  const expiredIds: string[] = [];
+  if (inflightSweep) {
+    return inflightSweep;
+  }
 
-  for (const b of expiredBookings) {
+  inflightSweep = (async () => {
+    const now = new Date();
+    lastSweepAt = Date.now();
+
+    const expiredBookings = await prisma.booking.findMany({
+      where: {
+        status: BookingStatus.AWAITING_PAYMENT,
+        lockExpiresAt: { lte: now },
+      },
+      select: {
+        id: true,
+        bookingReference: true,
+        bedId: true,
+        status: true,
+      },
+      take: 100,
+    });
+
+    if (expiredBookings.length === 0) {
+      return { releasedCount: 0, expiredBookings: [] };
+    }
+
+    const bookingIds = expiredBookings.map((b) => b.id);
+    const bedIds = expiredBookings
+      .map((b) => b.bedId)
+      .filter((id): id is string => Boolean(id));
+
     try {
-      const result = await prisma.$transaction(async (tx) => {
-        // Atomic CAS guard: only expire if still AWAITING_PAYMENT and expired
-        const updated = await tx.booking.updateMany({
+      return await prisma.$transaction(async (tx) => {
+        // Atomic CAS update across all expired holds
+        const updatedBookings = await tx.booking.updateMany({
           where: {
-            id: b.id,
+            id: { in: bookingIds },
             status: BookingStatus.AWAITING_PAYMENT,
             lockExpiresAt: { lte: now },
           },
           data: { status: "EXPIRED" },
         });
 
-        if (updated.count === 0) {
-          return { expired: false, bedReleased: false };
+        if (updatedBookings.count === 0) {
+          return { releasedCount: 0, expiredBookings: [] };
         }
 
-        let bedReleased = false;
-        if (b.bedId) {
-          const bedRes = await tx.bed.updateMany({
+        let releasedCount = 0;
+        if (bedIds.length > 0) {
+          const releasedBeds = await tx.bed.updateMany({
             where: {
-              id: b.bedId,
+              id: { in: bedIds },
               status: BedStatus.RESERVED,
             },
             data: { status: BedStatus.AVAILABLE },
           });
-          bedReleased = bedRes.count > 0;
+          releasedCount = releasedBeds.count;
         }
 
-        await tx.bookingStatusHistory.create({
-          data: {
+        await tx.bookingStatusHistory.createMany({
+          data: expiredBookings.map((b) => ({
             bookingId: b.id,
             fromStatus: b.status,
             toStatus: "EXPIRED",
             changedBy: "SYSTEM_HOLD_EXPIRY_WORKER",
             remarks: "Reservation hold expired after 15 minutes with no confirmed payment",
-          },
+          })),
         });
 
-        return { expired: true, bedReleased };
+        return {
+          releasedCount,
+          expiredBookings: expiredBookings.map((b) => b.bookingReference),
+        };
       });
-
-      if (result.expired) {
-        if (result.bedReleased) releasedCount++;
-        expiredIds.push(b.bookingReference);
-      }
     } catch (err) {
-      console.error(`Failed to release hold for booking ${b.id}:`, err);
+      console.error("Failed to release expired bed holds:", err);
+      return { releasedCount: 0, expiredBookings: [] };
     }
-  }
+  })().finally(() => {
+    inflightSweep = null;
+  });
 
-  return { releasedCount, expiredBookings: expiredIds };
+  return inflightSweep;
 }

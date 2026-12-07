@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
     if ("errorResponse" in auth) return auth.errorResponse;
 
     // Fulfill Step 13/15: Real-time cleanup of expired 15-minute bed locks
-    await releaseExpiredBedHolds();
+    await releaseExpiredBedHolds({ force: true });
 
     const body = await req.json();
     const data = createBookingSchema.parse(body);

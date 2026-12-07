@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -25,14 +26,23 @@ import {
   Wind,
   Sun,
 } from "lucide-react";
-import PanoramaViewer from "@/components/viewer-3d/PanoramaViewer";
-import PGMap from "@/components/maps/PGMap";
-import DistanceCalculator from "@/components/maps/DistanceCalculator";
 import BedSelector from "@/components/booking/BedSelector";
 import UpiCheckoutButton from "@/components/booking/RazorpayCheckoutButton";
-import ScheduleVisitModal from "@/components/booking/ScheduleVisitModal";
 import MoveInCostBreakdown from "@/components/booking/MoveInCostBreakdown";
 import SafeImage from "@/components/ui/SafeImage";
+
+// Lazy-load heavy 3D WebGL (Three.js), Maps, and Modal bundles only when opened
+const PanoramaViewer = dynamic(() => import("@/components/viewer-3d/PanoramaViewer"), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-[450px] bg-slate-900 rounded-2xl flex items-center justify-center text-slate-400 text-xs">
+      Loading 360° WebGL Viewer...
+    </div>
+  ),
+});
+const PGMap = dynamic(() => import("@/components/maps/PGMap"), { ssr: false });
+const DistanceCalculator = dynamic(() => import("@/components/maps/DistanceCalculator"), { ssr: false });
+const ScheduleVisitModal = dynamic(() => import("@/components/booking/ScheduleVisitModal"), { ssr: false });
 
 function titleCase(str?: string) {
   if (!str) return "";

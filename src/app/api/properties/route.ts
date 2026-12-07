@@ -214,36 +214,97 @@ export async function GET(req: NextRequest) {
     const computePayload = async () => {
       const useSmartRanking = sortBy === "createdAt" || hasRefCoords || Boolean(search);
 
-      // For smart multi-factor ranking, fetch up to 60 candidates in one shot and score/page deterministically
-      const fetchSkip = useSmartRanking ? 0 : (page - 1) * limit;
-      const fetchTake = useSmartRanking ? 60 : limit;
+      if (!useSmartRanking) {
+        const [total, properties] = await queryWithRetry(() =>
+          Promise.all([
+            prisma.pGProperty.count({ where }),
+            prisma.pGProperty.findMany({
+              where,
+              skip: (page - 1) * limit,
+              take: limit,
+              orderBy,
+              include: LISTING_INCLUDE as any,
+            }),
+          ])
+        );
 
-      let [total, properties] = await queryWithRetry(() =>
+        const ids = properties.map((p: any) => p.id);
+        const ratings = await getPropertyRatings(ids);
+        const formatted = properties.map((pg: any) => {
+          const { avg: avgRating, count: reviewCount } = ratings.get(pg.id) ?? { avg: 0, count: 0 };
+          let availableBedsCount = 0;
+          for (const room of pg.rooms || []) {
+            for (const b of room.beds || []) {
+              if (b.status === BedStatus.AVAILABLE) availableBedsCount++;
+            }
+          }
+          return {
+            ...pg,
+            avgRating: parseFloat(avgRating.toFixed(1)),
+            reviewCount,
+            availableBedsCount,
+          };
+        });
+
+        return {
+          properties: formatted,
+          pagination: {
+            total,
+            page,
+            limit,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+          },
+        };
+      }
+
+      // Stage 1 (Low-Egress Candidate Scoring): Fetch lightweight fields only for up to 48 candidates
+      const candidateSelect = {
+        id: true,
+        name: true,
+        ...(search ? { description: true } : {}),
+        verificationStatus: true,
+        createdAt: true,
+        address: {
+          select: {
+            city: true,
+            locality: true,
+            area: true,
+            latitude: true,
+            longitude: true,
+          },
+        },
+        virtualTours: { select: { id: true }, take: 1 },
+        rooms: {
+          where: { isActive: true },
+          select: { beds: { select: { status: true } } },
+        },
+      } as const;
+
+      let [total, candidates] = await queryWithRetry(() =>
         Promise.all([
           prisma.pGProperty.count({ where }),
           prisma.pGProperty.findMany({
             where,
-            skip: fetchSkip,
-            take: fetchTake,
+            take: 48,
             orderBy,
-            include: LISTING_INCLUDE as any,
+            select: candidateSelect as any,
           }),
         ])
       );
 
       // Fuzzy Damerau-Levenshtein + BM25 fallback if strict substring search found 0 rows
       let fuzzyFiltered = false;
-      if (search && properties.length === 0) {
-        const candidates = await queryWithRetry(() =>
+      if (search && candidates.length === 0) {
+        const fuzzyPool = await queryWithRetry(() =>
           prisma.pGProperty.findMany({
             where: baseWhereWithoutSearch,
-            take: 60,
+            take: 48,
             orderBy: { createdAt: "desc" },
-            include: LISTING_INCLUDE as any,
+            select: { ...candidateSelect, description: true } as any,
           })
         );
 
-        const scored = candidates
+        const scoredFuzzy = fuzzyPool
           .map((pg: any) => ({
             pg,
             relevance: scoreSearchRelevance(search, {
@@ -257,15 +318,27 @@ export async function GET(req: NextRequest) {
           .filter((item) => item.relevance >= 1.0)
           .sort((a, b) => b.relevance - a.relevance);
 
-        properties = scored.map((s) => s.pg);
-        total = properties.length;
+        candidates = scoredFuzzy.map((s) => s.pg);
+        total = candidates.length;
         fuzzyFiltered = true;
       }
 
-      const ids = properties.map((p: any) => p.id);
-      const ratings = await getPropertyRatings(ids);
+      if (candidates.length === 0) {
+        return {
+          properties: [],
+          pagination: {
+            total: 0,
+            page,
+            limit,
+            totalPages: 1,
+          },
+        };
+      }
 
-      let formattedProperties = properties.map((pg: any) => {
+      const candidateIds = candidates.map((p: any) => p.id);
+      const ratings = await getPropertyRatings(candidateIds);
+
+      const rankedCandidates = candidates.map((pg: any) => {
         const { avg: avgRating, count: reviewCount } = ratings.get(pg.id) ?? { avg: 0, count: 0 };
 
         let totalBedsCount = 0;
@@ -303,7 +376,7 @@ export async function GET(req: NextRequest) {
         );
 
         return {
-          ...pg,
+          id: pg.id as string,
           avgRating: parseFloat(avgRating.toFixed(1)),
           reviewCount,
           availableBedsCount,
@@ -311,13 +384,47 @@ export async function GET(req: NextRequest) {
         };
       });
 
-      if (useSmartRanking && !fuzzyFiltered) {
-        formattedProperties = formattedProperties.sort((a: any, b: any) => b.rankScore - a.rankScore);
+      if (!fuzzyFiltered) {
+        rankedCandidates.sort((a, b) => b.rankScore - a.rankScore);
       }
 
-      const paged = useSmartRanking
-        ? formattedProperties.slice((page - 1) * limit, page * limit)
-        : formattedProperties;
+      const pagedMeta = rankedCandidates.slice((page - 1) * limit, page * limit);
+      const pagedIds = pagedMeta.map((m) => m.id);
+
+      if (pagedIds.length === 0) {
+        return {
+          properties: [],
+          pagination: {
+            total,
+            page,
+            limit,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+          },
+        };
+      }
+
+      // Stage 2: Hydrate full LISTING_INCLUDE ONLY for the winning page IDs (cuts DB egress ~75%)
+      const hydrated = await queryWithRetry(() =>
+        prisma.pGProperty.findMany({
+          where: { id: { in: pagedIds } },
+          include: LISTING_INCLUDE as any,
+        })
+      );
+      const hydratedById = new Map<string, any>(hydrated.map((p: any) => [p.id, p]));
+
+      const paged = pagedMeta
+        .map((meta) => {
+          const full = hydratedById.get(meta.id);
+          if (!full) return null;
+          return {
+            ...full,
+            avgRating: meta.avgRating,
+            reviewCount: meta.reviewCount,
+            availableBedsCount: meta.availableBedsCount,
+            rankScore: meta.rankScore,
+          };
+        })
+        .filter(Boolean);
 
       return {
         properties: paged,

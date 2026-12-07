@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import L from "leaflet";
+import "leaflet/dist/leaflet.css";
 import {
   MapPin,
   LocateFixed,
@@ -100,6 +101,7 @@ export default function MultiPropertyMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const userLayerRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const propertyMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const routeCacheRef = useRef<
@@ -204,9 +206,11 @@ export default function MultiPropertyMap({
 
     const routeLayer = L.layerGroup().addTo(map);
     const layerGroup = L.layerGroup().addTo(map);
+    const userLayer = L.layerGroup().addTo(map);
     mapRef.current = map;
     routeLayerRef.current = routeLayer;
     markersLayerRef.current = layerGroup;
+    userLayerRef.current = userLayer;
 
     // Only drop manual pin when the user explicitly toggles Adjust pin mode
     map.on("click", (e: L.LeafletMouseEvent) => {
@@ -230,10 +234,11 @@ export default function MultiPropertyMap({
       mapRef.current = null;
       routeLayerRef.current = null;
       markersLayerRef.current = null;
+      userLayerRef.current = null;
     };
   }, []);
 
-  // Re-render markers when properties or user location change, and fit bounds only when the set changes
+  // Re-render property markers ONLY when mappableProperties changes (zero DOM teardown on GPS ticks)
   useEffect(() => {
     const map = mapRef.current;
     const layerGroup = markersLayerRef.current;
@@ -242,9 +247,38 @@ export default function MultiPropertyMap({
     layerGroup.clearLayers();
     propertyMarkersRef.current.clear();
 
-    const boundsPoints: [number, number][] = [];
+    mappableProperties.forEach((pg) => {
+      const lat = pg.latitude!;
+      const lng = pg.longitude!;
 
-    // User location blue pin + accuracy halo
+      const isSelected = selectedIdRef.current === pg.id;
+      const marker = L.marker([lat, lng], {
+        icon: createPriceIcon(pg.startingPrice, isSelected),
+        zIndexOffset: isSelected ? 800 : 200,
+      });
+
+      marker.on("click", (e: L.LeafletMouseEvent) => {
+        L.DomEvent.stopPropagation(e);
+        onSelectRef.current(pg);
+      });
+
+      marker.addTo(layerGroup);
+      propertyMarkersRef.current.set(pg.id, marker);
+    });
+  }, [mappableProperties]);
+
+  // Update ONLY user pin + accuracy halo + bounds fitting in O(1) when userLocation updates
+  useEffect(() => {
+    const map = mapRef.current;
+    const userLayer = userLayerRef.current;
+    if (!map || !userLayer) return;
+
+    userLayer.clearLayers();
+    const boundsPoints: [number, number][] = mappableProperties.map((pg) => [
+      pg.latitude!,
+      pg.longitude!,
+    ]);
+
     if (userLocation) {
       const userLatLng: [number, number] = [userLocation.lat, userLocation.lng];
       const haloRadius =
@@ -257,7 +291,7 @@ export default function MultiPropertyMap({
         fillColor: "#0071e3",
         fillOpacity: 0.12,
         weight: 1.5,
-      }).addTo(layerGroup);
+      }).addTo(userLayer);
 
       const userIcon = L.divIcon({
         className: "staysphere-user-pin",
@@ -279,29 +313,8 @@ export default function MultiPropertyMap({
 
       L.marker(userLatLng, { icon: userIcon, zIndexOffset: 1000 })
         .bindTooltip(tooltipText, { direction: "top", offset: [0, -24] })
-        .addTo(layerGroup);
+        .addTo(userLayer);
     }
-
-    // Property price-pill markers
-    mappableProperties.forEach((pg) => {
-      const lat = pg.latitude!;
-      const lng = pg.longitude!;
-      boundsPoints.push([lat, lng]);
-
-      const isSelected = selectedIdRef.current === pg.id;
-      const marker = L.marker([lat, lng], {
-        icon: createPriceIcon(pg.startingPrice, isSelected),
-        zIndexOffset: isSelected ? 800 : 200,
-      });
-
-      marker.on("click", (e: L.LeafletMouseEvent) => {
-        L.DomEvent.stopPropagation(e);
-        onSelectRef.current(pg);
-      });
-
-      marker.addTo(layerGroup);
-      propertyMarkersRef.current.set(pg.id, marker);
-    });
 
     // Include user location in bounds if reasonably nearby (<= 150km from nearest stay)
     let nearestStayKm = Infinity;
@@ -349,7 +362,6 @@ export default function MultiPropertyMap({
       }
 
       if (userLocation) {
-        // Show the user's detected original location pin first
         map.setView([userLocation.lat, userLocation.lng], 14, { animate: true });
 
         if (mappableProperties.length > 0 && userLocation.source !== "manual" && nearestStayKm <= 150) {

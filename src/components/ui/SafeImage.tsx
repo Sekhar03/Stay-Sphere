@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
-import Image from "next/image";
+import React, { useState, useEffect, useMemo } from "react";
 import { ImageOff, RefreshCw } from "lucide-react";
 
 export interface VariantDetail {
@@ -47,8 +46,8 @@ export default function SafeImage({
   sizes = "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw",
   onClick,
 }: SafeImageProps) {
-  // Parse variants if provided as JSON string
-  const parsedVariants: Record<string, VariantDetail> | null = (() => {
+  // Memoize variant parsing & srcSet construction across re-renders
+  const parsedVariants = useMemo<Record<string, VariantDetail> | null>(() => {
     if (!rawVariants) return null;
     if (typeof rawVariants === "object") return rawVariants as Record<string, VariantDetail>;
     try {
@@ -56,16 +55,19 @@ export default function SafeImage({
     } catch {
       return null;
     }
-  })();
+  }, [rawVariants]);
 
-  // Resolve responsive variant candidates in preferential fallback order
-  const variantSources = [
-    parsedVariants?.large?.url,
-    parsedVariants?.medium?.url,
-    parsedVariants?.preview?.url,
-    parsedVariants?.thumb?.url,
-    src,
-  ].filter(Boolean) as string[];
+  const variantSources = useMemo(
+    () =>
+      [
+        parsedVariants?.large?.url,
+        parsedVariants?.medium?.url,
+        parsedVariants?.preview?.url,
+        parsedVariants?.thumb?.url,
+        src,
+      ].filter(Boolean) as string[],
+    [parsedVariants, src]
+  );
 
   const [currentSourceIndex, setCurrentSourceIndex] = useState(0);
   const [hasRetried, setHasRetried] = useState(false);
@@ -83,14 +85,14 @@ export default function SafeImage({
   }, [src, rawVariants]);
 
   // Construct responsive srcSet if variants exist
-  const srcSetString = (() => {
+  const srcSetString = useMemo(() => {
     if (!parsedVariants) return undefined;
     const parts: string[] = [];
     if (parsedVariants.thumb?.url) parts.push(`${parsedVariants.thumb.url} 320w`);
     if (parsedVariants.medium?.url) parts.push(`${parsedVariants.medium.url} 800w`);
     if (parsedVariants.large?.url) parts.push(`${parsedVariants.large.url} 1600w`);
     return parts.length > 0 ? parts.join(", ") : undefined;
-  })();
+  }, [parsedVariants]);
 
   const handleError = () => {
     // 1. Retry once on active source
@@ -175,6 +177,7 @@ export default function SafeImage({
         sizes={srcSetString ? sizes : undefined}
         alt={alt}
         loading={priority ? "eager" : "lazy"}
+        fetchPriority={priority ? "high" : "auto"}
         decoding="async"
         onLoad={() => setIsLoaded(true)}
         onError={handleError}
