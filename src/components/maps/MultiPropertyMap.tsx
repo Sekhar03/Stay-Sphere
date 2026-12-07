@@ -183,21 +183,35 @@ export default function MultiPropertyMap({
       scrollWheelZoom: true,
     });
 
-    const googleLayer = L.tileLayer(
-      "https://{s}.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}",
-      {
-        subdomains: ["mt0", "mt1", "mt2", "mt3"],
-        attribution: "Map data &copy; Google",
-        maxZoom: 20,
-      }
-    ).addTo(map);
+    const mapTilerKey = process.env.NEXT_PUBLIC_MAPTILER_KEY;
+    const hasMapTilerKey = Boolean(mapTilerKey && !mapTilerKey.includes("ReplaceWithYours"));
 
-    // Fallback cleanly to OpenStreetMap if Google tile endpoint fails in a restricted network
+    // Free-tier Leaflet tiles: MapTiler (when key set) -> CARTO Voyager Retina -> OpenStreetMap fallback
+    const primaryLayer = hasMapTilerKey
+      ? L.tileLayer(
+          `https://api.maptiler.com/maps/streets-v2/256/{z}/{x}/{y}.png?key=${mapTilerKey}`,
+          {
+            attribution:
+              '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+            maxZoom: 20,
+          }
+        ).addTo(map)
+      : L.tileLayer(
+          "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
+          {
+            subdomains: "abcd",
+            attribution:
+              '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+            maxZoom: 20,
+          }
+        ).addTo(map);
+
+    // Fallback cleanly to standard OpenStreetMap tiles if primary provider fails or is throttled
     let fellBackToOsm = false;
-    googleLayer.on("tileerror", () => {
+    primaryLayer.on("tileerror", () => {
       if (fellBackToOsm) return;
       fellBackToOsm = true;
-      map.removeLayer(googleLayer);
+      map.removeLayer(primaryLayer);
       L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
         maxZoom: 19,
