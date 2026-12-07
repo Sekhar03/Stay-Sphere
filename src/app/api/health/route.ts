@@ -64,6 +64,9 @@ export async function GET() {
       service: "StaySphere Platform",
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.floor(process.uptime()),
+      authConfigured: Boolean(
+        process.env.JWT_SECRET || process.env.COOKIE_SECRET || process.env.NEXTAUTH_SECRET
+      ),
       database: "CONNECTED",
       activeDb: failover.activeRole,
       dbLatencyMs: activeLatencyMs,

@@ -8,8 +8,12 @@ import { enforceRateLimit } from "@/lib/rateLimit";
 
 export async function POST(req: NextRequest) {
   try {
-    const rateLimited = await enforceRateLimit(req, "auth:login", 15, 60);
-    if (rateLimited) return rateLimited;
+    try {
+      const rateLimited = await enforceRateLimit(req, "auth:login", 15, 60);
+      if (rateLimited) return rateLimited;
+    } catch (rlErr) {
+      console.warn("Rate limit fallback on login:", rlErr);
+    }
 
     const body = await req.json();
     const validatedData = loginSchema.parse(body);
@@ -160,11 +164,25 @@ export async function POST(req: NextRequest) {
     if (error?.errors) {
       return NextResponse.json({ error: error.errors[0]?.message || "Validation error" }, { status: 400 });
     }
-    if (isDatabaseConnectivityError(error)) {
+    if (error?.code === "MISSING_JWT_SECRET" || String(error?.message || "").includes("JWT_SECRET")) {
+      console.error("Login JWT configuration error:", error);
+      return NextResponse.json(
+        { error: "Server configuration error: JWT_SECRET environment variable is missing in production. Set JWT_SECRET in Vercel Environment Variables." },
+        { status: 503 }
+      );
+    }
+    if (error?.status === 503 || isDatabaseConnectivityError(error)) {
       console.error("Login database connectivity error:", error);
       return NextResponse.json(
         { error: "Database connection interrupted. Please try again in a moment." },
         { status: 503 }
+      );
+    }
+    if (typeof error?.code === "string" && error.code.startsWith("P")) {
+      console.error("Login Prisma error:", error.code, error.message);
+      return NextResponse.json(
+        { error: `Database error (${error.code}). Verify schema push and database connection.` },
+        { status: 500 }
       );
     }
     console.error("Login error:", error);

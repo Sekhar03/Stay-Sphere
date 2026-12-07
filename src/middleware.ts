@@ -7,6 +7,7 @@ function getSecretBytes(): Uint8Array {
   const secret =
     process.env.JWT_SECRET ||
     process.env.COOKIE_SECRET ||
+    process.env.NEXTAUTH_SECRET ||
     (process.env.NODE_ENV === "production" ? "" : "staysphere_dev_fallback_secret_key_32chars_min");
   return new TextEncoder().encode(secret);
 }
