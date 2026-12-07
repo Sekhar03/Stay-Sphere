@@ -191,13 +191,30 @@ export default function HomePage() {
   // View mode: Grid vs Split List + Map
   const [viewMode, setViewMode] = useState<"grid" | "split">("grid");
   const [focusedMapProperty, setFocusedMapProperty] = useState<PGPropertySummary | null>(null);
-  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [userLocation, setUserLocation] = useState<{
+    lat: number;
+    lng: number;
+    accuracy?: number;
+    source?: "gps" | "manual";
+  } | null>(null);
   const [locationStatus, setLocationStatus] = useState<GeolocationStatus>("idle");
   const [locationError, setLocationError] = useState<string | null>(null);
   const [detectedLocationLabel, setDetectedLocationLabel] = useState<string | null>(null);
   const watchIdRef = useRef<number | null>(null);
+  const bestAccuracyRef = useRef<number | null>(null);
   const [landmarkId, setLandmarkId] = useState("");
   const selectedLandmark = POPULAR_LANDMARKS.find((l) => l.id === landmarkId) || null;
+
+  const stopLiveWatch = useCallback(() => {
+    if (
+      watchIdRef.current !== null &&
+      typeof navigator !== "undefined" &&
+      navigator.geolocation
+    ) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+  }, []);
 
   const reverseGeocodeCoords = useCallback(async (lat: number, lng: number) => {
     try {
@@ -227,27 +244,25 @@ export default function HomePage() {
   }, []);
 
   const applyResolvedLocation = useCallback(
-    (lat: number, lng: number) => {
-      setUserLocation({ lat, lng });
+    (lat: number, lng: number, accuracy?: number, source: "gps" | "manual" = "gps") => {
+      if (source === "manual") {
+        stopLiveWatch();
+        bestAccuracyRef.current = null;
+      } else if (typeof accuracy === "number") {
+        bestAccuracyRef.current = accuracy;
+      }
+      setUserLocation({ lat, lng, accuracy, source });
       setLocationStatus("granted");
       setLocationError(null);
       reverseGeocodeCoords(lat, lng);
     },
-    [reverseGeocodeCoords]
+    [reverseGeocodeCoords, stopLiveWatch]
   );
 
   // Stop background geolocation watch on unmount
   useEffect(() => {
-    return () => {
-      if (
-        watchIdRef.current !== null &&
-        typeof navigator !== "undefined" &&
-        navigator.geolocation
-      ) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-      }
-    };
-  }, []);
+    return () => stopLiveWatch();
+  }, [stopLiveWatch]);
 
   const startLiveWatch = useCallback(() => {
     if (
@@ -259,35 +274,56 @@ export default function HomePage() {
     }
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
-        setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        const acc = pos.coords.accuracy;
+        const prevBest = bestAccuracyRef.current;
+        // Accept fix if it improves accuracy or stays within reliable street precision
+        const shouldAccept =
+          prevBest === null || acc <= prevBest * 1.25 || acc <= 250;
+        if (!shouldAccept) return;
+
+        bestAccuracyRef.current = prevBest === null ? acc : Math.min(prevBest, acc);
+        setUserLocation({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: acc,
+          source: "gps",
+        });
         setLocationStatus("granted");
         setLocationError(null);
+        reverseGeocodeCoords(pos.coords.latitude, pos.coords.longitude);
       },
       () => {
         // Ignore transient background watch errors once initial fix succeeded
       },
-      { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
     );
-  }, []);
+  }, [reverseGeocodeCoords]);
 
   const requestUserLocation = useCallback(() => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setLocationStatus("unavailable");
-      setLocationError("Geolocation is not supported in this browser. Click on the map to pin your location.");
+      setLocationError("Geolocation is not supported in this browser. Click Adjust pin to set your location on the map.");
       return;
     }
 
     if (typeof window !== "undefined" && !window.isSecureContext) {
       setLocationStatus("unavailable");
-      setLocationError("Live GPS requires https:// or http://localhost. Click anywhere on the map to drop your location pin.");
+      setLocationError("Live GPS requires https:// or http://localhost. Click Adjust pin to set your location on the map.");
       return;
     }
 
+    stopLiveWatch();
+    bestAccuracyRef.current = null;
     setLocationStatus("requesting");
     setLocationError(null);
 
     const onSuccess = (position: GeolocationPosition) => {
-      applyResolvedLocation(position.coords.latitude, position.coords.longitude);
+      applyResolvedLocation(
+        position.coords.latitude,
+        position.coords.longitude,
+        position.coords.accuracy,
+        "gps"
+      );
       startLiveWatch();
     };
 
@@ -295,14 +331,14 @@ export default function HomePage() {
       if (err.code === err.PERMISSION_DENIED) {
         setLocationStatus("denied");
         setLocationError(
-          "Location is blocked in your browser. Click the site settings icon next to the URL and allow Location, or click on the map to pin your spot."
+          "Location is blocked in your browser. Click the site settings icon next to the URL and allow Location, or use Adjust pin on the map."
         );
         return;
       }
 
       setLocationStatus("unavailable");
       setLocationError(
-        "Device location service is turned off or unavailable. Turn on Windows Location Services or click anywhere on the map to set your pin."
+        "Device location service is turned off or unavailable. Turn on Windows Location Services or use Adjust pin on the map."
       );
     };
 
@@ -313,16 +349,16 @@ export default function HomePage() {
           handleFailure(err);
           return;
         }
-        // Fallback to network-assisted / recent OS fix on desktop
+        // Fallback to network-assisted fix on desktop
         navigator.geolocation.getCurrentPosition(
           onSuccess,
           handleFailure,
-          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 }
         );
       },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
-  }, [applyResolvedLocation, startLiveWatch]);
+  }, [applyResolvedLocation, startLiveWatch, stopLiveWatch]);
 
   const handleOpenMapView = () => {
     setViewMode("split");
@@ -1012,10 +1048,16 @@ export default function HomePage() {
                     {locationStatus === "requesting"
                       ? "Detecting your original location first to suggest nearest stays..."
                       : locationStatus === "granted" && userLocation
-                      ? `Live location active${detectedLocationLabel ? ` (${detectedLocationLabel})` : ""} — suggesting ${displayedProperties.length} stays nearest to you`
+                      ? `${userLocation.source === "manual" ? "Selected pin" : "Live location active"}${
+                          detectedLocationLabel ? ` (${detectedLocationLabel})` : ""
+                        }${
+                          userLocation.source !== "manual" && typeof userLocation.accuracy === "number" && userLocation.accuracy > 1500
+                            ? ` · Approximate (±${(userLocation.accuracy / 1000).toFixed(1)} km — use Adjust pin on map if off)`
+                            : ""
+                        } — suggesting ${displayedProperties.length} stays nearest to you`
                       : locationError
                       ? locationError
-                      : `Showing ${displayedProperties.length} stays on map — click the map or Use my location to set your live pin`}
+                      : `Showing ${displayedProperties.length} stays on map — click Use my location or Adjust pin to set your location`}
                   </span>
                 </div>
                 {locationStatus !== "granted" && locationStatus !== "requesting" && (
@@ -1365,7 +1407,7 @@ export default function HomePage() {
                     userLocation={userLocation}
                     locationStatus={locationStatus}
                     onRequestLocation={requestUserLocation}
-                    onSetCustomLocation={(lat, lng) => applyResolvedLocation(lat, lng)}
+                    onSetCustomLocation={(lat, lng) => applyResolvedLocation(lat, lng, 25, "manual")}
                     heightClass="h-[340px] lg:h-[66vh]"
                   />
                 </div>

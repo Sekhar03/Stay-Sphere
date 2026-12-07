@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import L from "leaflet";
 import {
@@ -10,6 +10,7 @@ import {
   ExternalLink,
   ArrowRight,
   Navigation,
+  Crosshair,
 } from "lucide-react";
 import { estimateCommute } from "@/lib/maps/landmarks";
 
@@ -38,7 +39,12 @@ interface MultiPropertyMapProps {
   properties: MapPropertyItem[];
   selectedPropertyId?: string | null;
   onSelectProperty: (property: MapPropertyItem) => void;
-  userLocation?: { lat: number; lng: number } | null;
+  userLocation?: {
+    lat: number;
+    lng: number;
+    accuracy?: number;
+    source?: "gps" | "manual";
+  } | null;
   locationStatus?: GeolocationStatus;
   onRequestLocation?: () => void;
   onSetCustomLocation?: (lat: number, lng: number) => void;
@@ -96,7 +102,11 @@ export default function MultiPropertyMap({
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const propertyMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const lastBoundsKeyRef = useRef<string>("");
+  const lastFittedCoordsRef = useRef<{ lat: number; lng: number; source?: string } | null>(null);
   const selectedIdRef = useRef<string | null>(null);
+  const [pickMode, setPickMode] = useState(false);
+  const pickModeRef = useRef(false);
+  pickModeRef.current = pickMode;
   const onSelectRef = useRef(onSelectProperty);
   onSelectRef.current = onSelectProperty;
   const onSetCustomLocationRef = useRef(onSetCustomLocation);
@@ -172,8 +182,10 @@ export default function MultiPropertyMap({
     mapRef.current = map;
     markersLayerRef.current = layerGroup;
 
-    // Allow users to click directly on the map to set/update their live pin if GPS is blocked/off
+    // Only drop manual pin when the user explicitly toggles Adjust pin mode
     map.on("click", (e: L.LeafletMouseEvent) => {
+      if (!pickModeRef.current) return;
+      setPickMode(false);
       onSetCustomLocationRef.current?.(e.latlng.lat, e.latlng.lng);
     });
 
@@ -208,8 +220,12 @@ export default function MultiPropertyMap({
     // User location blue pin + accuracy halo
     if (userLocation) {
       const userLatLng: [number, number] = [userLocation.lat, userLocation.lng];
+      const haloRadius =
+        typeof userLocation.accuracy === "number" && userLocation.accuracy > 0
+          ? Math.min(Math.max(userLocation.accuracy, 80), 2500)
+          : 500;
       L.circle(userLatLng, {
-        radius: 900,
+        radius: haloRadius,
         color: "#0071e3",
         fillColor: "#0071e3",
         fillOpacity: 0.12,
@@ -220,15 +236,22 @@ export default function MultiPropertyMap({
         className: "staysphere-user-pin",
         html: `
           <div style="display:flex;flex-direction:column;align-items:center;">
-            <span style="padding:2px 7px;border-radius:9999px;background:#0071e3;color:#ffffff;font-size:10px;font-weight:700;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(0,113,227,0.45);border:1.5px solid #ffffff;margin-bottom:2px;">You</span>
-            <div style="width:14px;height:14px;border-radius:9999px;background:#0071e3;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(0,113,227,0.5);"></div>
+            <span style="padding:2px 8px;border-radius:9999px;background:#0071e3;color:#ffffff;font-size:10px;font-weight:700;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(0,113,227,0.45);border:1.5px solid #ffffff;margin-bottom:2px;">You</span>
+            <div style="width:15px;height:15px;border-radius:9999px;background:#0071e3;border:3px solid #ffffff;box-shadow:0 0 0 4px rgba(0,113,227,0.22);"></div>
           </div>`,
-        iconSize: [44, 34],
-        iconAnchor: [22, 27],
+        iconSize: [44, 36],
+        iconAnchor: [22, 29],
       });
 
-      L.marker(userLatLng, { icon: userIcon, zIndexOffset: 950 })
-        .bindTooltip("Your current location", { direction: "top", offset: [0, -24] })
+      const tooltipText =
+        userLocation.source === "manual"
+          ? "Your selected location"
+          : typeof userLocation.accuracy === "number"
+          ? `Your live location (±${Math.round(userLocation.accuracy)}m)`
+          : "Your live location";
+
+      L.marker(userLatLng, { icon: userIcon, zIndexOffset: 1000 })
+        .bindTooltip(tooltipText, { direction: "top", offset: [0, -24] })
         .addTo(layerGroup);
     }
 
@@ -272,20 +295,36 @@ export default function MultiPropertyMap({
       boundsPoints.push([userLocation.lat, userLocation.lng]);
     }
 
-    const boundsKey = `${mappableProperties.map((p) => p.id).join(",")}|${
-      userLocation ? `${userLocation.lat.toFixed(4)},${userLocation.lng.toFixed(4)}` : "none"
-    }`;
+    const propsKey = mappableProperties.map((p) => p.id).join(",");
+    const prevCoords = lastFittedCoordsRef.current;
+    const movedSignificantly = Boolean(
+      userLocation &&
+        (!prevCoords ||
+          prevCoords.source !== userLocation.source ||
+          Math.abs(prevCoords.lat - userLocation.lat) > 0.005 ||
+          Math.abs(prevCoords.lng - userLocation.lng) > 0.005)
+    );
+    const shouldRefit = propsKey !== lastBoundsKeyRef.current || movedSignificantly;
 
     let fitTimer: number | undefined;
 
-    if (boundsKey !== lastBoundsKeyRef.current) {
-      lastBoundsKeyRef.current = boundsKey;
+    if (shouldRefit) {
+      lastBoundsKeyRef.current = propsKey;
+      if (userLocation) {
+        lastFittedCoordsRef.current = {
+          lat: userLocation.lat,
+          lng: userLocation.lng,
+          source: userLocation.source,
+        };
+      } else {
+        lastFittedCoordsRef.current = null;
+      }
 
       if (userLocation) {
         // Show the user's detected original location pin first
-        map.setView([userLocation.lat, userLocation.lng], 13, { animate: true });
+        map.setView([userLocation.lat, userLocation.lng], 14, { animate: true });
 
-        if (mappableProperties.length > 0) {
+        if (mappableProperties.length > 0 && userLocation.source !== "manual") {
           const nearestStayKm = Math.min(
             ...mappableProperties.map((pg) =>
               estimateCommute(
@@ -304,7 +343,7 @@ export default function MultiPropertyMap({
                 maxZoom: 14,
                 animate: true,
               });
-            }, 450);
+            }, 550);
           }
         }
       } else if (boundsPoints.length === 1) {
@@ -360,41 +399,65 @@ export default function MultiPropertyMap({
           </div>
         </div>
 
-        {onRequestLocation && (
-          <button
-            type="button"
-            onClick={onRequestLocation}
-            disabled={locationStatus === "requesting"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer shrink-0 ${
-              locationStatus === "granted"
-                ? "bg-blue-50 border-blue-200 text-[#0071e3]"
-                : locationStatus === "denied"
-                ? "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
-                : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
-            }`}
-          >
-            {locationStatus === "requesting" ? (
-              <>
-                <Loader2 className="w-3 h-3 animate-spin" />
-                Locating...
-              </>
-            ) : (
-              <>
-                <LocateFixed className="w-3 h-3" />
-                {locationStatus === "granted"
-                  ? "Live pin active"
-                  : locationStatus === "denied" || locationStatus === "unavailable"
-                  ? "Retry location"
-                  : "Near me"}
-              </>
-            )}
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onSetCustomLocation && (
+            <button
+              type="button"
+              onClick={() => setPickMode((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                pickMode
+                  ? "bg-slate-900 border-slate-900 text-white"
+                  : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+              title="Click map to place or adjust your location pin"
+            >
+              <Crosshair className="w-3 h-3" />
+              {pickMode ? "Click map..." : "Adjust pin"}
+            </button>
+          )}
+          {onRequestLocation && (
+            <button
+              type="button"
+              onClick={onRequestLocation}
+              disabled={locationStatus === "requesting"}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer shrink-0 ${
+                locationStatus === "granted"
+                  ? "bg-blue-50 border-blue-200 text-[#0071e3]"
+                  : locationStatus === "denied"
+                  ? "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
+                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              {locationStatus === "requesting" ? (
+                <>
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Locating...
+                </>
+              ) : (
+                <>
+                  <LocateFixed className="w-3 h-3" />
+                  {locationStatus === "granted"
+                    ? "Live pin active"
+                    : locationStatus === "denied" || locationStatus === "unavailable"
+                    ? "Retry location"
+                    : "Near me"}
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Interactive Multi-Pin Map Canvas */}
-      <div className={`relative w-full ${heightClass} min-h-[340px] bg-slate-100`}>
+      <div className={`relative w-full ${heightClass} min-h-[340px] bg-slate-100 ${pickMode ? "cursor-crosshair" : ""}`}>
         <div ref={containerRef} className="w-full h-full z-0" style={{ width: "100%", height: "100%" }} />
+
+        {pickMode && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[500] px-3 py-1.5 rounded-full bg-slate-900/90 text-white shadow-md text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap">
+            <Crosshair className="w-3.5 h-3.5" />
+            Click anywhere on the map to set your pin
+          </div>
+        )}
 
         {locationStatus === "requesting" && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[500] px-3 py-1.5 rounded-full bg-white/95 backdrop-blur-md border border-slate-200 shadow-md text-[11px] font-medium text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap">
