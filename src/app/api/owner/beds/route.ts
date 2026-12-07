@@ -85,6 +85,7 @@ export async function GET(req: NextRequest) {
     let occupiedCount = 0;
     let vacantCount = 0;
     let noticeCount = 0;
+    let potentialLoss = 0;
 
     for (const prop of properties) {
       for (const room of prop.rooms) {
@@ -95,7 +96,10 @@ export async function GET(req: NextRequest) {
 
           if (status === "OCCUPIED") occupiedCount++;
           else if (status === "NOTICE") noticeCount++;
-          else vacantCount++;
+          else {
+            vacantCount++;
+            potentialLoss += Number(room.monthlyRent || 0);
+          }
 
           allBeds.push({
             id: bed.id,
@@ -127,7 +131,7 @@ export async function GET(req: NextRequest) {
         occupied: occupiedCount,
         vacant: vacantCount,
         notice: noticeCount,
-        potentialLoss: vacantCount * 7500,
+        potentialLoss,
       },
     });
   } catch (error) {

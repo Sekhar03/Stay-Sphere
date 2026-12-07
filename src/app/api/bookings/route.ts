@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      if (!tenantProfile.isKycVerified && !tenantProfile.idProofNumber) {
+      if (!tenantProfile.isKycVerified && (!tenantProfile.idProofNumber || tenantProfile.idProofNumber.trim().length < 6)) {
         return NextResponse.json(
           {
             error:
@@ -260,7 +260,7 @@ export async function PATCH(req: NextRequest) {
       if (status !== "CANCELLED") {
         return NextResponse.json({ error: "Tenants may only request booking cancellation" }, { status: 403 });
       }
-      if (["COMPLETED", "CHECKED_IN", "CANCELLED", "REJECTED"].includes(booking.status)) {
+      if (["COMPLETED", "CHECKED_IN", "CANCELLED", "REJECTED", "EXPIRED"].includes(booking.status)) {
         return NextResponse.json(
           { error: `Cannot cancel a booking that is already ${booking.status}` },
           { status: 400 }

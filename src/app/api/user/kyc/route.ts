@@ -4,6 +4,65 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
 import { isSafeHttpOrRelativeUrl } from "@/lib/validators";
+import { z } from "zod";
+
+const ownerKycSchema = z.object({
+  companyName: z.string().trim().max(120).optional().nullable(),
+  panNumber: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .refine((v) => /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(v), "Invalid PAN format (expected e.g. ABCDE1234F)"),
+  gstNumber: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .refine((v) => v === "" || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v), "Invalid GSTIN format")
+    .optional()
+    .nullable(),
+  bankAccountNumber: z
+    .string()
+    .trim()
+    .refine((v) => /^[0-9]{8,20}$/.test(v), "Bank account number must be 8-20 digits"),
+  bankIfscCode: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .refine((v) => /^[A-Z]{4}0[A-Z0-9]{6}$/.test(v), "Invalid IFSC code format (expected e.g. HDFC0001234)"),
+  bankAccountName: z.string().trim().max(120).optional().nullable(),
+  kycDocUrl: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || isSafeHttpOrRelativeUrl(v), "Invalid KYC document URL")
+    .optional()
+    .nullable(),
+});
+
+const tenantKycSchema = z.object({
+  emergencyContact: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^[+\d\s-]{8,20}$/.test(v), "Invalid emergency contact number")
+    .optional()
+    .nullable(),
+  idProofType: z
+    .string()
+    .trim()
+    .min(2, "ID Proof Type (Aadhaar/PAN/Passport) is required.")
+    .max(50),
+  idProofNumber: z
+    .string()
+    .trim()
+    .min(6, "ID proof number must be at least 6 characters")
+    .max(30, "ID proof number is too long")
+    .refine((v) => /^[A-Za-z0-9\-\s]{6,30}$/.test(v), "ID proof number contains invalid characters"),
+  idProofDocumentUrl: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || isSafeHttpOrRelativeUrl(v), "Invalid ID proof document URL")
+    .optional()
+    .nullable(),
+});
 
 // GET /api/user/kyc - get current user's KYC details & verification status
 export async function GET() {
@@ -13,7 +72,7 @@ export async function GET() {
     const session = auth.user;
 
     if (session.role === Role.PG_OWNER) {
-      let owner = await prisma.ownerProfile.findUnique({
+      const owner = await prisma.ownerProfile.findUnique({
         where: { userId: session.userId },
         select: {
           id: true,
@@ -29,24 +88,6 @@ export async function GET() {
         },
       });
 
-      if (!owner) {
-        owner = await prisma.ownerProfile.findUnique({
-          where: { id: session.userId },
-          select: {
-            id: true,
-            companyName: true,
-            panNumber: true,
-            gstNumber: true,
-            bankAccountNumber: true,
-            bankIfscCode: true,
-            bankAccountName: true,
-            kycDocUrl: true,
-            isKycVerified: true,
-            rejectionReason: true,
-          },
-        });
-      }
-
       return NextResponse.json({
         role: session.role,
         profile: owner,
@@ -61,7 +102,7 @@ export async function GET() {
     }
 
     if (session.role === Role.CUSTOMER_TENANT) {
-      let tenant = await prisma.tenantProfile.findUnique({
+      const tenant = await prisma.tenantProfile.findUnique({
         where: { userId: session.userId },
         select: {
           id: true,
@@ -73,21 +114,6 @@ export async function GET() {
           rejectionReason: true,
         },
       });
-
-      if (!tenant) {
-        tenant = await prisma.tenantProfile.findUnique({
-          where: { id: session.userId },
-          select: {
-            id: true,
-            emergencyContact: true,
-            idProofType: true,
-            idProofNumber: true,
-            idProofDocumentUrl: true,
-            isKycVerified: true,
-            rejectionReason: true,
-          },
-        });
-      }
 
       return NextResponse.json({
         role: session.role,
@@ -122,6 +148,14 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
 
     if (session.role === Role.PG_OWNER) {
+      const parsed = ownerKycSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || "Invalid owner KYC details" },
+          { status: 400 }
+        );
+      }
+
       const {
         companyName,
         panNumber,
@@ -130,27 +164,11 @@ export async function POST(req: NextRequest) {
         bankIfscCode,
         bankAccountName,
         kycDocUrl,
-      } = body;
+      } = parsed.data;
 
-      if (!panNumber || !bankAccountNumber || !bankIfscCode) {
-        return NextResponse.json(
-          { error: "PAN number, bank account number and IFSC code are required for owner verification." },
-          { status: 400 }
-        );
-      }
-
-      if (kycDocUrl && !isSafeHttpOrRelativeUrl(String(kycDocUrl))) {
-        return NextResponse.json({ error: "Invalid KYC document URL" }, { status: 400 });
-      }
-
-      let owner = await prisma.ownerProfile.findUnique({
+      const owner = await prisma.ownerProfile.findUnique({
         where: { userId: session.userId },
       });
-      if (!owner) {
-        owner = await prisma.ownerProfile.findUnique({
-          where: { id: session.userId },
-        });
-      }
 
       if (!owner) {
         return NextResponse.json({ error: "Owner profile not found" }, { status: 404 });
@@ -190,35 +208,29 @@ export async function POST(req: NextRequest) {
     }
 
     if (session.role === Role.CUSTOMER_TENANT) {
+      const parsed = tenantKycSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || "Invalid tenant KYC details" },
+          { status: 400 }
+        );
+      }
+
       const {
         emergencyContact,
         idProofType,
         idProofNumber,
         idProofDocumentUrl,
-      } = body;
-
-      if (!idProofType || !idProofNumber) {
-        return NextResponse.json(
-          { error: "ID Proof Type (Aadhaar/PAN/Passport) and ID number are required." },
-          { status: 400 }
-        );
-      }
-
-      if (idProofDocumentUrl && !isSafeHttpOrRelativeUrl(String(idProofDocumentUrl))) {
-        return NextResponse.json({ error: "Invalid ID proof document URL" }, { status: 400 });
-      }
+      } = parsed.data;
 
       let tenant = await prisma.tenantProfile.findUnique({
         where: { userId: session.userId },
       });
-      if (!tenant) {
-        tenant = await prisma.tenantProfile.findUnique({
-          where: { id: session.userId },
-        });
-      }
 
       if (!tenant) {
-        return NextResponse.json({ error: "Tenant profile not found" }, { status: 404 });
+        tenant = await prisma.tenantProfile.create({
+          data: { userId: session.userId },
+        });
       }
 
       const updated = await prisma.tenantProfile.update({

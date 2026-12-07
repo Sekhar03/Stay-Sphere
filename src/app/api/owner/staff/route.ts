@@ -10,21 +10,46 @@ export async function GET(req: NextRequest) {
     const auth = await requireAuth([Role.PG_OWNER, Role.SUPER_ADMIN]);
     if ("errorResponse" in auth) return auth.errorResponse;
 
-    const owner = await prisma.ownerProfile.findUnique({
-      where: { userId: auth.user.userId },
-      include: {
-        properties: {
-          select: { id: true, name: true, slug: true },
-        },
-      },
-    });
+    const ownerIdParam = new URL(req.url).searchParams.get("ownerId");
+    let targetOwnerId: string | undefined;
+    let properties: { id: string; name: string; slug: string }[] = [];
 
-    if (!owner) {
-      return NextResponse.json({ error: "Owner profile not found" }, { status: 404 });
+    if (auth.user.role === Role.SUPER_ADMIN) {
+      if (ownerIdParam) {
+        const owner = await prisma.ownerProfile.findUnique({
+          where: { id: ownerIdParam },
+          include: { properties: { select: { id: true, name: true, slug: true } } },
+        });
+        if (!owner) {
+          return NextResponse.json({ error: "Owner profile not found" }, { status: 404 });
+        }
+        targetOwnerId = owner.id;
+        properties = owner.properties;
+      } else {
+        properties = await prisma.pGProperty.findMany({
+          select: { id: true, name: true, slug: true },
+          take: 100,
+        });
+      }
+    } else {
+      const owner = await prisma.ownerProfile.findUnique({
+        where: { userId: auth.user.userId },
+        include: {
+          properties: {
+            select: { id: true, name: true, slug: true },
+          },
+        },
+      });
+
+      if (!owner) {
+        return NextResponse.json({ error: "Owner profile not found" }, { status: 404 });
+      }
+      targetOwnerId = owner.id;
+      properties = owner.properties;
     }
 
     const staffMembers = await prisma.staffProfile.findMany({
-      where: { ownerId: owner.id },
+      where: targetOwnerId ? { ownerId: targetOwnerId } : undefined,
       include: {
         user: {
           select: {
@@ -53,7 +78,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       staff: parsedStaff,
-      properties: owner.properties,
+      properties,
     });
   } catch (error) {
     console.error("Fetch staff error:", error);
@@ -66,16 +91,35 @@ export async function POST(req: NextRequest) {
     const auth = await requireAuth([Role.PG_OWNER, Role.SUPER_ADMIN]);
     if ("errorResponse" in auth) return auth.errorResponse;
 
-    const owner = await prisma.ownerProfile.findUnique({
-      where: { userId: auth.user.userId },
-    });
-
-    if (!owner) {
-      return NextResponse.json({ error: "Owner profile not found" }, { status: 404 });
-    }
-
     const body = await req.json();
-    const { name, email, phone, password, staffRole, propertyId, customPermissions } = body;
+    const { name, email, phone, password, staffRole, propertyId, ownerId: bodyOwnerId, customPermissions } = body;
+
+    let resolvedOwnerId: string | undefined;
+    if (auth.user.role === Role.SUPER_ADMIN) {
+      if (bodyOwnerId) {
+        resolvedOwnerId = String(bodyOwnerId);
+      } else if (propertyId) {
+        const prop = await prisma.pGProperty.findUnique({
+          where: { id: propertyId },
+          select: { ownerId: true },
+        });
+        resolvedOwnerId = prop?.ownerId;
+      }
+      if (!resolvedOwnerId) {
+        return NextResponse.json(
+          { error: "ownerId or valid propertyId is required when creating staff as admin" },
+          { status: 400 }
+        );
+      }
+    } else {
+      const owner = await prisma.ownerProfile.findUnique({
+        where: { userId: auth.user.userId },
+      });
+      if (!owner) {
+        return NextResponse.json({ error: "Owner profile not found" }, { status: 404 });
+      }
+      resolvedOwnerId = owner.id;
+    }
 
     if (!name || !email || !password) {
       return NextResponse.json(
@@ -101,7 +145,7 @@ export async function POST(req: NextRequest) {
         where: { id: propertyId },
         select: { ownerId: true },
       });
-      if (!prop || prop.ownerId !== owner.id) {
+      if (!prop || prop.ownerId !== resolvedOwnerId) {
         return NextResponse.json({ error: "Forbidden: Invalid propertyId" }, { status: 403 });
       }
     }
@@ -144,7 +188,7 @@ export async function POST(req: NextRequest) {
       const staff = await tx.staffProfile.create({
         data: {
           userId: user.id,
-          ownerId: owner.id,
+          ownerId: resolvedOwnerId!,
           propertyId: propertyId || null,
           staffRole: roleKey,
           permissions: JSON.stringify(permissions),

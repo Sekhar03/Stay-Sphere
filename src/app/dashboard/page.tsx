@@ -116,12 +116,25 @@ export default function TenantDashboard() {
       toast.error("Please allow pop-ups to view/print your rental agreement.");
       return;
     }
-    const rent = Number(b.room?.monthlyRent || 8500).toLocaleString("en-IN");
-    const deposit = Number(b.property?.securityDeposit || 10000).toLocaleString("en-IN");
-    const noticeDays = b.property?.noticePeriodDays || 30;
-    const checkIn = b.checkInDate ? new Date(b.checkInDate).toLocaleDateString("en-IN") : "—";
+    const escapeHtml = (value: unknown): string =>
+      String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+    const rent = escapeHtml(Number(b.room?.monthlyRent || 8500).toLocaleString("en-IN"));
+    const deposit = escapeHtml(Number(b.property?.securityDeposit || 10000).toLocaleString("en-IN"));
+    const noticeDays = escapeHtml(b.property?.noticePeriodDays || 30);
+    const checkIn = escapeHtml(b.checkInDate ? new Date(b.checkInDate).toLocaleDateString("en-IN") : "—");
+    const safeRef = escapeHtml(b.bookingReference || b.id);
+    const safeTenant = escapeHtml(`${currentUser?.name || "Resident"} (${currentUser?.email || ""})`);
+    const safeProp = escapeHtml(b.property?.name || "StaySphere Property");
+    const safeRoomBed = escapeHtml(`Room ${b.room?.roomNumber || "-"} · Bed ${b.bed?.bedNumber || "-"}`);
+
     win.document.write(`<!DOCTYPE html>
-<html><head><title>StaySphere Rental Agreement - ${b.bookingReference || b.id}</title>
+<html><head><title>StaySphere Rental Agreement - ${safeRef}</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #0f172a; padding: 40px; line-height: 1.6; max-width: 760px; margin: auto; }
   h1 { font-size: 20px; border-bottom: 2px solid #0f172a; padding-bottom: 8px; }
@@ -136,10 +149,10 @@ export default function TenantDashboard() {
   <button onclick="window.print()" style="float:right;padding:8px 14px;background:#0f172a;color:#fff;border:none;border-radius:6px;cursor:pointer;">Print / Save PDF</button>
   <h1>STAYSPHERE DIGITAL PG RENTAL AGREEMENT</h1>
   <div class="meta">
-    <div class="row"><span class="label">Booking Reference:</span><strong>${b.bookingReference || b.id}</strong></div>
-    <div class="row"><span class="label">Tenant Name:</span><strong>${currentUser?.name || "Resident"} (${currentUser?.email || ""})</strong></div>
-    <div class="row"><span class="label">Property:</span><strong>${b.property?.name || "StaySphere Property"}</strong></div>
-    <div class="row"><span class="label">Room / Bed Allocation:</span><strong>Room ${b.room?.roomNumber || "-"} · Bed ${b.bed?.bedNumber || "-"}</strong></div>
+    <div class="row"><span class="label">Booking Reference:</span><strong>${safeRef}</strong></div>
+    <div class="row"><span class="label">Tenant Name:</span><strong>${safeTenant}</strong></div>
+    <div class="row"><span class="label">Property:</span><strong>${safeProp}</strong></div>
+    <div class="row"><span class="label">Room / Bed Allocation:</span><strong>${safeRoomBed}</strong></div>
     <div class="row"><span class="label">Move-in Date:</span><strong>${checkIn}</strong></div>
     <div class="row"><span class="label">Monthly Rent:</span><strong>₹${rent} / month</strong></div>
     <div class="row"><span class="label">Security Deposit:</span><strong>₹${deposit}</strong></div>
@@ -207,6 +220,7 @@ export default function TenantDashboard() {
 
   // Notice Period State
   const [showNoticeModal, setShowNoticeModal] = useState(false);
+  const [noticeStartDate, setNoticeStartDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [noticeReason, setNoticeReason] = useState("Job Relocation");
   const [noticeRefundUpi, setNoticeRefundUpi] = useState("");
   const [noticeNotes, setNoticeNotes] = useState("");
@@ -405,6 +419,7 @@ export default function TenantDashboard() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          noticeStartDate,
           reason: noticeReason,
           refundUpiOrBank: noticeRefundUpi,
           notes: noticeNotes,
@@ -412,7 +427,7 @@ export default function TenantDashboard() {
       });
       if (res.ok) {
         setShowNoticeModal(false);
-        triggerToast("Notice period successfully served! Owner & Manager notified.");
+        triggerToast("Move-out notice submitted! Owner & Manager notified to accept & verify.");
         loadDashboardData();
       } else {
         const err = await res.json();
@@ -423,6 +438,21 @@ export default function TenantDashboard() {
       triggerToast("Error submitting notice");
     } finally {
       setNoticeSubmitting(false);
+    }
+  };
+
+  const handleWithdrawNotice = async () => {
+    try {
+      const res = await fetch("/api/tenant/notice", { method: "PATCH" });
+      if (res.ok) {
+        triggerToast("Move-out notice request withdrawn.");
+        loadDashboardData();
+      } else {
+        const err = await res.json();
+        triggerToast(err.error || "Failed to withdraw notice");
+      }
+    } catch {
+      triggerToast("Error withdrawing notice");
     }
   };
 
@@ -954,25 +984,46 @@ export default function TenantDashboard() {
 
                       {/* NOTICE PERIOD LIFECYCLE SECTION */}
                       {noticeInfo?.activeNotice || currentStay?.status === "NOTICE" ? (
-                        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs space-y-2">
-                          <div className="flex items-center justify-between">
+                        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[11px] font-black uppercase tracking-wider text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full">
-                              Notice Period Active
+                              {noticeInfo?.noticeStatus === "INSPECTION_VERIFIED"
+                                ? "Room Inspection Verified"
+                                : noticeInfo?.noticeStatus === "ACCEPTED"
+                                ? "Notice Accepted & Active"
+                                : "Pending Owner Verification"}
                             </span>
-                            <span className="font-bold text-amber-900">
-                              Checkout: {noticeInfo?.checkOutDate ? new Date(noticeInfo.checkOutDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "30 days from notice"}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-3 font-bold text-amber-900">
+                              {noticeInfo?.noticeStartDate && (
+                                <span>
+                                  Starts: {new Date(noticeInfo.noticeStartDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+                                </span>
+                              )}
+                              <span>
+                                Move-out: {noticeInfo?.checkOutDate ? new Date(noticeInfo.checkOutDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : `${property?.noticePeriodDays || 30} days from start`}
+                              </span>
+                            </div>
                           </div>
-                          <p className="text-amber-800">
-                            Your notice period is registered. The property manager and owner have been notified.
-                            Move-out room inspection and security deposit settlement will be completed on your checkout date.
+                          <p className="text-amber-900">
+                            {noticeInfo?.noticeStatus === "INSPECTION_VERIFIED"
+                              ? `Room inspection verified${noticeInfo?.noticeReviewedBy ? ` by ${noticeInfo.noticeReviewedBy}` : ""}. Verified deductions: ₹${Number(noticeInfo?.deductionsAmount || 0).toLocaleString("en-IN")}. ${noticeInfo?.inspectionNotes || ""}`
+                              : noticeInfo?.noticeStatus === "ACCEPTED"
+                              ? `Accepted by ${noticeInfo?.noticeReviewedBy || "Property Manager"}. Your notice period is officially running; room inspection will follow before checkout.`
+                              : "Your move-out notice request has been sent to the PG owner & manager for acceptance and start verification."}
                           </p>
-                          {/* 4-Stage Settlement Timeline */}
-                          <div className="pt-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {(noticeInfo?.noticeReason || noticeInfo?.refundUpiOrBank) && (
+                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-amber-800">
+                              {noticeInfo?.noticeReason && <span>Reason: <strong>{noticeInfo.noticeReason}</strong></span>}
+                              {noticeInfo?.refundUpiOrBank && <span>Refund Account: <strong className="font-mono">{noticeInfo.refundUpiOrBank}</strong></span>}
+                            </div>
+                          )}
+                          {/* 5-Stage Settlement Timeline */}
+                          <div className="pt-1 grid grid-cols-2 sm:grid-cols-5 gap-2">
                             {(noticeInfo?.settlementTimeline || [
                               { step: "Notice Submitted", done: true },
-                              { step: "Room Inspected", done: false },
-                              { step: "Electricity & Deductions Settled", done: false },
+                              { step: "Owner / Staff Accepted", done: false },
+                              { step: "Room Inspected & Verified", done: false },
+                              { step: "Deductions Verified", done: false },
                               { step: "Deposit Refunded", done: false },
                             ]).map((item: any, idx: number) => (
                               <div
@@ -992,6 +1043,17 @@ export default function TenantDashboard() {
                               </div>
                             ))}
                           </div>
+                          {noticeInfo?.noticeStatus === "PENDING_ACCEPTANCE" && (
+                            <div className="pt-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={handleWithdrawNotice}
+                                className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 font-bold text-[11px] hover:bg-amber-100 cursor-pointer"
+                              >
+                                Withdraw Leave Request
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -2073,12 +2135,25 @@ export default function TenantDashboard() {
                 <div className="text-[11px] text-amber-800">
                   Expected move-out date: <span className="font-bold">{
                     (() => {
-                      const d = new Date();
+                      const d = noticeStartDate ? new Date(noticeStartDate) : new Date();
+                      if (Number.isNaN(d.getTime())) return "—";
                       d.setDate(d.getDate() + (property?.noticePeriodDays || 30));
                       return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
                     })()
                   }</span>
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Notice Period Start Date *</label>
+                <input
+                  type="date"
+                  required
+                  min={new Date().toISOString().split("T")[0]}
+                  value={noticeStartDate}
+                  onChange={(e) => setNoticeStartDate(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-semibold text-slate-900"
+                />
               </div>
 
               <div>
@@ -2107,7 +2182,7 @@ export default function TenantDashboard() {
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-mono"
                 />
                 <span className="text-[10px] text-slate-400 mt-0.5 block">
-                  Original Deposit ₹15,000 checkout inspection ke baad isi account pe aayega.
+                  Deposit ₹{Number(property?.securityDeposit || 15000).toLocaleString("en-IN")} will be settled here after room inspection verification.
                 </span>
               </div>
 

@@ -1,6 +1,7 @@
 import prisma from "@/lib/db/prisma";
 import { getUpiOrder } from "@/lib/payments/upi-gateway";
-import { PaymentStatus, BookingStatus, BedStatus } from "@/lib/constants";
+import { PaymentStatus } from "@/lib/constants";
+import { settleSuccessfulPayment } from "@/lib/payments/settlePayment";
 
 /**
  * 5-Minute Payment Reconciliation Worker
@@ -24,10 +25,6 @@ export async function reconcilePendingPayments(): Promise<{
     select: {
       id: true,
       razorpayOrderId: true,
-      bookingId: true,
-      booking: {
-        select: { id: true, bedId: true },
-      },
     },
     orderBy: { createdAt: "asc" },
     take: 50,
@@ -52,40 +49,16 @@ export async function reconcilePendingPayments(): Promise<{
           const { status, utr } = await getUpiOrder(payment.razorpayOrderId);
 
           if (status === "paid") {
-            await prisma.$transaction(async (tx) => {
-              const updated = await tx.payment.updateMany({
-                where: { id: payment.id, status: PaymentStatus.PENDING },
-                data: {
-                  status: PaymentStatus.SUCCESS,
-                  razorpayPaymentId: utr || `recon_${Date.now()}`,
-                  razorpaySignature: "reconciliation-verified",
-                },
-              });
-              if (updated.count === 0) return;
-
-              if (payment.bookingId && payment.booking) {
-                await tx.booking.update({
-                  where: { id: payment.bookingId },
-                  data: { status: BookingStatus.CONFIRMED },
-                });
-
-                if (payment.booking.bedId) {
-                  const bedRes = await tx.bed.updateMany({
-                    where: {
-                      id: payment.booking.bedId,
-                      status: { in: [BedStatus.AVAILABLE, BedStatus.RESERVED] },
-                    },
-                    data: { status: BedStatus.RESERVED },
-                  });
-                  if (bedRes.count === 0) {
-                    console.warn(
-                      `[Reconciliation] Late payment on re-allocated bed ${payment.booking.bedId}. Scheduling automatic refund.`
-                    );
-                  }
-                }
-              }
+            const settled = await settleSuccessfulPayment({
+              paymentId: payment.id,
+              utr: utr || `recon_${Date.now()}`,
+              signatureTag: "reconciliation-verified",
+              changedBy: "SYSTEM_RECONCILE",
+              remarks: `Payment reconciled via UPI Gateway (UTR: ${utr || "N/A"})`,
             });
-            result.confirmed++;
+            if (settled.settled) {
+              result.confirmed++;
+            }
           } else if (status === "failed" || status === "expired") {
             await prisma.payment.updateMany({
               where: { id: payment.id, status: PaymentStatus.PENDING },

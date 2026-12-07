@@ -9,42 +9,57 @@ export async function GET(req: NextRequest) {
     const auth = await requireAuth([Role.PG_STAFF, Role.SUPER_ADMIN]);
     if ("errorResponse" in auth) return auth.errorResponse;
 
-    const staff = await prisma.staffProfile.findUnique({
-      where: { userId: auth.user.userId },
-      include: {
-        property: {
-          include: {
-            address: true,
-            rooms: {
-              include: {
-                beds: true,
+    const propertyIdParam = new URL(req.url).searchParams.get("propertyId");
+    let staff: any = null;
+    let property: any = null;
+
+    if (auth.user.role === Role.SUPER_ADMIN) {
+      property = await prisma.pGProperty.findFirst({
+        where: propertyIdParam ? { id: propertyIdParam } : undefined,
+        include: {
+          address: true,
+          rooms: { include: { beds: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      });
+    } else {
+      staff = await prisma.staffProfile.findUnique({
+        where: { userId: auth.user.userId },
+        include: {
+          property: {
+            include: {
+              address: true,
+              rooms: {
+                include: {
+                  beds: true,
+                },
               },
             },
           },
-        },
-        owner: {
-          include: {
-            user: { select: { name: true, email: true, phone: true } },
-          },
-        },
-      },
-    });
-
-    if (!staff) {
-      return NextResponse.json({ error: "Staff profile not found" }, { status: 404 });
-    }
-
-    let property = staff.property;
-    if (!property) {
-      property = await prisma.pGProperty.findFirst({
-        where: staff.ownerId ? { ownerId: staff.ownerId } : undefined,
-        include: {
-          address: true,
-          rooms: {
-            include: { beds: true },
+          owner: {
+            include: {
+              user: { select: { name: true, email: true, phone: true } },
+            },
           },
         },
       });
+
+      if (!staff) {
+        return NextResponse.json({ error: "Staff profile not found" }, { status: 404 });
+      }
+
+      property = staff.property;
+      if (!property) {
+        property = await prisma.pGProperty.findFirst({
+          where: staff.ownerId ? { ownerId: staff.ownerId } : undefined,
+          include: {
+            address: true,
+            rooms: {
+              include: { beds: true },
+            },
+          },
+        });
+      }
     }
     let totalRooms = 0;
     let totalBeds = 0;
@@ -109,23 +124,34 @@ export async function GET(req: NextRequest) {
             take: 5,
           })
         : [],
-      prisma.announcement.findMany({
-        where: {
-          ownerId: staff.ownerId,
-          OR: [{ propertyId: null }, staff.propertyId ? { propertyId: staff.propertyId } : {}],
-        },
-        orderBy: { createdAt: "desc" },
-        take: 5,
-      }),
+      property
+        ? prisma.announcement.findMany({
+            where: staff
+              ? {
+                  ownerId: staff.ownerId,
+                  OR: [{ propertyId: null }, staff.propertyId ? { propertyId: staff.propertyId } : {}],
+                }
+              : { OR: [{ propertyId: null }, { propertyId: property.id }] },
+            orderBy: { createdAt: "desc" },
+            take: 5,
+          })
+        : [],
     ]);
 
     return NextResponse.json({
-      staff: {
-        id: staff.id,
-        role: staff.staffRole,
-        permissions: JSON.parse(staff.permissions || "[]"),
-        isActive: staff.isActive,
-      },
+      staff: staff
+        ? {
+            id: staff.id,
+            role: staff.staffRole,
+            permissions: JSON.parse(staff.permissions || "[]"),
+            isActive: staff.isActive,
+          }
+        : {
+            id: "admin-view",
+            role: "SUPER_ADMIN",
+            permissions: ["admin.full"],
+            isActive: true,
+          },
       property: property
         ? {
             id: property.id,

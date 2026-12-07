@@ -369,15 +369,26 @@ model BookingStatusHistory {
 }
 
 model TenantAllocation {
-  id              String        @id @default(cuid())
-  tenantProfileId String
-  bedId           String
-  bookingId       String?
-  checkInDate     DateTime
-  checkOutDate    DateTime?
-  rentDueDay      Int           @default(5)
-  monthlyRent     Float
-  isActive        Boolean       @default(true)
+  id                   String        @id @default(cuid())
+  tenantProfileId      String
+  bedId                String
+  bookingId            String?
+  checkInDate          DateTime
+  checkOutDate         DateTime?
+  noticeStatus         String?       // PENDING_ACCEPTANCE | ACCEPTED | INSPECTION_VERIFIED | COMPLETED | REJECTED | CANCELLED
+  noticeStartDate      DateTime?
+  noticeReason         String?
+  noticeNotes          String?
+  refundUpiOrBank      String?
+  noticeReviewedBy     String?
+  noticeAcceptedAt     DateTime?
+  inspectionVerifiedAt DateTime?
+  inspectionNotes      String?
+  settlementAmount     Float?
+  deductionsAmount     Float?
+  rentDueDay           Int           @default(5)
+  monthlyRent          Float
+  isActive             Boolean       @default(true)
 
   tenantProfile   TenantProfile @relation(fields: [tenantProfileId], references: [id])
   bed             Bed           @relation(fields: [bedId], references: [id])

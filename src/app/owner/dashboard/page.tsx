@@ -65,36 +65,10 @@ export default function OwnerDashboardPage() {
     | "settings"
   >("dashboard");
 
-  // Rent overdue list and bed matrix
-  const [ownerOverdueList, setOwnerOverdueList] = useState([
-    { id: "1", initials: "RS", name: "Rahul S.", room: "Room 102", amount: 8500, status: "2 days overdue", phone: "9876543201" },
-    { id: "2", initials: "NP", name: "Neha P.", room: "Room 204", amount: 8000, status: "2 days overdue", phone: "9876543202" },
-    { id: "3", initials: "AK", name: "Amit K.", room: "Room 301", amount: 9000, status: "Reminder sent", phone: "9876543203" },
-    { id: "4", initials: "VT", name: "Vikram T.", room: "Room 108", amount: 8500, status: "Reminder sent", phone: "9876543204" },
-  ]);
+  // Rent overdue list and bed matrix (populated exclusively from live API)
+  const [ownerOverdueList, setOwnerOverdueList] = useState<any[]>([]);
 
-  const [liveBeds, setLiveBeds] = useState<any[]>([
-    { code: "101-A", room: "101", status: "occupied", tenant: "Prakash V.", rent: 7500 },
-    { code: "101-B", room: "101", status: "occupied", tenant: "Anil R.", rent: 7500 },
-    { code: "102-A", room: "102", status: "occupied", tenant: "Rahul S.", rent: 7500 },
-    { code: "102-B", room: "102", status: "occupied", tenant: "Deepak M.", rent: 7500 },
-    { code: "103-A", room: "103", status: "occupied", tenant: "Sumit T.", rent: 7500 },
-    { code: "103-B", room: "103", status: "occupied", tenant: "Pooja D.", rent: 7500 },
-    { code: "104-A", room: "104", status: "vacant", daysVacant: 14, rent: 7500 },
-    { code: "104-B", room: "104", status: "occupied", tenant: "Gaurav K.", rent: 7500 },
-    { code: "105-A", room: "105", status: "occupied", tenant: "Karan J.", rent: 7500 },
-    { code: "105-B", room: "105", status: "occupied", tenant: "Mohit C.", rent: 7500 },
-    { code: "106-A", room: "106", status: "occupied", tenant: "Arun P.", rent: 7500 },
-    { code: "106-B", room: "106", status: "occupied", tenant: "Sahil G.", rent: 7500 },
-    { code: "107-A", room: "107", status: "occupied", tenant: "Rajeev N.", rent: 7500 },
-    { code: "107-B", room: "107", status: "occupied", tenant: "Manish H.", rent: 7500 },
-    { code: "108-A", room: "108", status: "occupied", tenant: "Vikram T.", rent: 7500 },
-    { code: "108-B", room: "108", status: "notice", tenant: "Kunal S.", rent: 7500 },
-    { code: "201-A", room: "201", status: "occupied", tenant: "Aditya V.", rent: 7500 },
-    { code: "201-B", room: "201", status: "occupied", tenant: "Prashant L.", rent: 7500 },
-    { code: "202-A", room: "202", status: "occupied", tenant: "Harshita B.", rent: 7500 },
-    { code: "202-B", room: "202", status: "vacant", daysVacant: 7, rent: 7500 },
-  ]);
+  const [liveBeds, setLiveBeds] = useState<any[]>([]);
 
   const [selectedBedInfo, setSelectedBedInfo] = useState<any>(null);
 
@@ -147,6 +121,11 @@ export default function OwnerDashboardPage() {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [tenantList, setTenantList] = useState<any[]>([]);
+  const [moveOutNotices, setMoveOutNotices] = useState<any[]>([]);
+  const [inspectNoticeModal, setInspectNoticeModal] = useState<any>(null);
+  const [inspectDeductions, setInspectDeductions] = useState(0);
+  const [inspectNotes, setInspectNotes] = useState("Room & furniture inspected, meter settled");
+  const [noticeActionLoading, setNoticeActionLoading] = useState<string | null>(null);
 
   // Tenant Document Viewer Modal
   const [showDocModal, setShowDocModal] = useState(false);
@@ -167,8 +146,8 @@ export default function OwnerDashboardPage() {
   const [showOnboardModal, setShowOnboardModal] = useState(false);
   const [selectedOnboardBed, setSelectedOnboardBed] = useState<any>(null);
   const [onboardForm, setOnboardForm] = useState({
-    name: "Rohit Sharma",
-    phone: "+91 98765 43210",
+    name: "",
+    phone: "",
     rent: 7500,
     deposit: 15000,
     idProof: true,
@@ -190,7 +169,7 @@ export default function OwnerDashboardPage() {
   const loadAllOwnerData = async () => {
     setLoading(true);
     try {
-      const [overviewRes, propsRes, visitsRes, bookingsRes, rentRes, ticketsRes, annRes, staffRes, bedsRes, tenantsRes] =
+      const [overviewRes, propsRes, visitsRes, bookingsRes, rentRes, ticketsRes, annRes, staffRes, bedsRes, tenantsRes, noticesRes] =
         await Promise.all([
           fetch("/api/owner/overview"),
           fetch("/api/properties"),
@@ -202,6 +181,7 @@ export default function OwnerDashboardPage() {
           fetch("/api/owner/staff"),
           fetch("/api/owner/beds"),
           fetch("/api/owner/tenants"),
+          fetch("/api/owner/notices"),
         ]);
 
       if (overviewRes.status === 401 || overviewRes.status === 403) {
@@ -238,7 +218,29 @@ export default function OwnerDashboardPage() {
       }
       if (rentRes.ok) {
         const data = await rentRes.json();
-        setRentSchedules(data.rentSchedules || []);
+        const schedules = data.rentSchedules || [];
+        setRentSchedules(schedules);
+        const derivedOverdue = schedules
+          .filter((rs: any) => rs.status === "OVERDUE" || rs.status === "DUE")
+          .map((rs: any) => {
+            const name = rs.tenant?.user?.name || "Resident";
+            const initials = name
+              .split(" ")
+              .map((p: string) => p[0])
+              .join("")
+              .slice(0, 2)
+              .toUpperCase();
+            return {
+              id: rs.id,
+              initials: initials || "PG",
+              name,
+              room: rs.property?.name || "Active Stay",
+              amount: Number(rs.totalPayable ?? rs.amount ?? 0),
+              status: rs.status === "OVERDUE" ? "Overdue" : "Payment due",
+              phone: rs.tenant?.user?.phone || "",
+            };
+          });
+        setOwnerOverdueList(derivedOverdue);
       }
       if (ticketsRes.ok) {
         const data = await ticketsRes.json();
@@ -258,28 +260,54 @@ export default function OwnerDashboardPage() {
       }
       if (bedsRes.ok) {
         const data = await bedsRes.json();
-        if (data.beds && data.beds.length > 0) {
-          setLiveBeds((prev) => {
-            const merged = prev.map((defaultBed) => {
-              const found = data.beds.find((b: any) => b.code === defaultBed.code || b.bedNumber === defaultBed.code);
-              if (found) {
-                return { ...defaultBed, ...found };
-              }
-              return defaultBed;
-            });
-            for (const b of data.beds) {
-              if (!merged.some((m) => m.code === (b.code || b.bedNumber))) {
-                merged.push({ ...b, code: b.code || b.bedNumber });
-              }
-            }
-            return merged;
-          });
-        }
+        setLiveBeds(
+          (data.beds || []).map((b: any) => ({
+            ...b,
+            code: b.code || b.bedNumber,
+          }))
+        );
+      }
+      if (noticesRes.ok) {
+        const data = await noticesRes.json();
+        setMoveOutNotices(data.notices || []);
       }
     } catch (e) {
       console.error("Owner data load error:", e);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleMoveOutAction = async (
+    allocationId: string,
+    action: "ACCEPT_NOTICE" | "VERIFY_INSPECTION" | "REJECT_NOTICE",
+    extra?: { inspectionNotes?: string; deductionsAmount?: number; rejectionReason?: string }
+  ) => {
+    setNoticeActionLoading(allocationId);
+    try {
+      const res = await fetch("/api/owner/notices", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allocationId, action, ...extra }),
+      });
+      if (res.ok) {
+        toast.success(
+          action === "ACCEPT_NOTICE"
+            ? "Move-out notice accepted & notice period activated!"
+            : action === "VERIFY_INSPECTION"
+            ? "Room inspection & deductions verified!"
+            : "Move-out notice request declined."
+        );
+        setInspectNoticeModal(null);
+        loadAllOwnerData();
+      } else {
+        const err = await res.json();
+        toast.error(err.error || "Failed to update move-out notice");
+      }
+    } catch {
+      toast.error("Network error updating notice");
+    } finally {
+      setNoticeActionLoading(null);
     }
   };
 
@@ -1321,10 +1349,18 @@ export default function OwnerDashboardPage() {
                     </div>
 
                     {/* Revenue Loss Alert */}
-                    <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between text-xs text-rose-900 font-semibold">
-                      <span>2 vacant beds • ₹15,000 / month revenue loss (Each vacant bed results in monthly rent loss)</span>
-                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    </div>
+                    {(() => {
+                      const vacantBeds = liveBeds.filter((b) => b.status === "vacant");
+                      const loss = vacantBeds.reduce((sum, b) => sum + Number(b.monthlyRent || b.rent || 0), 0);
+                      return (
+                        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between text-xs text-rose-900 font-semibold">
+                          <span>
+                            {vacantBeds.length} vacant bed{vacantBeds.length === 1 ? "" : "s"} • ₹{loss.toLocaleString("en-IN")} / month potential revenue loss
+                          </span>
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Standard Property Room List */}
@@ -1369,6 +1405,211 @@ export default function OwnerDashboardPage() {
 
               {/* TAB 5: TENANT MANAGEMENT */}
               {activeTab === "tenants" && (
+                <div className="space-y-4">
+                  {/* MOVE-OUT & NOTICE PERIOD VERIFICATION QUEUE */}
+                  <div className="bg-white rounded-2xl border border-amber-200 overflow-hidden shadow-sm">
+                    <div className="p-4 border-b border-amber-100 bg-amber-50/70 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                          Move-Out & Notice Period Requests
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-200">
+                            {moveOutNotices.filter((n) => n.isActive).length} Active
+                          </span>
+                        </h3>
+                        <p className="text-xs text-slate-600">
+                          Accept resident leave requests, confirm notice start dates, verify room inspection & settle refundable deposit
+                        </p>
+                      </div>
+                    </div>
+
+                    {moveOutNotices.length === 0 ? (
+                      <div className="p-5 text-center text-xs text-slate-400">
+                        No tenants have requested notice or move-out right now.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 text-xs">
+                        {moveOutNotices.map((n: any) => (
+                          <div key={n.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/60">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-extrabold text-slate-900 text-sm">{n.tenantName}</span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                                  Room {n.roomNumber} · Bed {n.bedNumber}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                    n.noticeStatus === "COMPLETED"
+                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                      : n.noticeStatus === "INSPECTION_VERIFIED"
+                                      ? "bg-blue-50 text-blue-700 border-blue-200"
+                                      : n.noticeStatus === "ACCEPTED"
+                                      ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                      : "bg-amber-50 text-amber-800 border-amber-200"
+                                  }`}
+                                >
+                                  {n.noticeStatus === "COMPLETED"
+                                    ? "Checked Out & Settled"
+                                    : n.noticeStatus === "INSPECTION_VERIFIED"
+                                    ? "Inspection Verified"
+                                    : n.noticeStatus === "ACCEPTED"
+                                    ? "Notice Active"
+                                    : "Pending Acceptance"}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    n.isKycVerified
+                                      ? "bg-emerald-50 text-emerald-700"
+                                      : "bg-rose-50 text-rose-700"
+                                  }`}
+                                >
+                                  {n.isKycVerified ? "KYC Verified" : "KYC Pending"}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-0.5">
+                                <span>
+                                  Notice Start: <strong>{n.noticeStartDate ? new Date(n.noticeStartDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "Today"}</strong>
+                                </span>
+                                <span>
+                                  Move-Out: <strong>{n.checkOutDate ? new Date(n.checkOutDate).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "30 days"}</strong>
+                                </span>
+                                <span>Reason: <strong>{n.noticeReason}</strong></span>
+                                {n.refundUpiOrBank && <span>Refund To: <strong className="font-mono">{n.refundUpiOrBank}</strong></span>}
+                              </div>
+                              {n.inspectionNotes && (
+                                <div className="text-[11px] text-slate-500">
+                                  Inspection: {n.inspectionNotes} (Deductions: ₹{Number(n.deductionsAmount || 0).toLocaleString("en-IN")})
+                                </div>
+                              )}
+                            </div>
+
+                            {n.isActive && (
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {n.noticeStatus === "PENDING_ACCEPTANCE" && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={noticeActionLoading === n.allocationId}
+                                      onClick={() => handleMoveOutAction(n.allocationId, "ACCEPT_NOTICE")}
+                                      className="btn-press px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer"
+                                    >
+                                      Accept & Start Notice
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={noticeActionLoading === n.allocationId}
+                                      onClick={() =>
+                                        handleMoveOutAction(n.allocationId, "REJECT_NOTICE", {
+                                          rejectionReason: "Clear pending room dues / contact manager before move-out notice",
+                                        })
+                                      }
+                                      className="btn-press px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs cursor-pointer"
+                                    >
+                                      Decline
+                                    </button>
+                                  </>
+                                )}
+                                {(n.noticeStatus === "ACCEPTED" || n.noticeStatus === "PENDING_ACCEPTANCE") && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setInspectNoticeModal(n);
+                                      setInspectDeductions(Number(n.deductionsAmount || 0));
+                                      setInspectNotes(n.inspectionNotes || "Room & furniture inspected, meter settled");
+                                    }}
+                                    className="btn-press px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs cursor-pointer"
+                                  >
+                                    Verify Room Inspection
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedBedInfo({
+                                      id: n.bedId,
+                                      bedNumber: n.bedNumber,
+                                      roomNumber: n.roomNumber,
+                                      allocationId: n.allocationId,
+                                      tenantName: n.tenantName,
+                                      securityDeposit: n.securityDeposit,
+                                    });
+                                    setOwnerCheckoutDeductions(Number(n.deductionsAmount || 0));
+                                    setOwnerCheckoutReason(n.inspectionNotes || "Move-out inspection clear");
+                                    setShowOwnerCheckoutModal(true);
+                                  }}
+                                  className="btn-press px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs cursor-pointer"
+                                >
+                                  Settle Refund & Checkout
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Inline Inspection Verification Modal */}
+                  {inspectNoticeModal && (
+                    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+                      <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                          <div>
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
+                              Move-Out Verification
+                            </span>
+                            <h3 className="text-base font-extrabold text-slate-900 mt-0.5">
+                              Verify Room Inspection ({inspectNoticeModal.tenantName})
+                            </h3>
+                          </div>
+                          <button type="button" onClick={() => setInspectNoticeModal(null)} className="text-slate-400 hover:text-slate-600">×</button>
+                        </div>
+                        <div className="space-y-3 text-xs">
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">Electricity / Damage Deductions (₹)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={inspectDeductions}
+                              onChange={(e) => setInspectDeductions(Math.max(0, Number(e.target.value)))}
+                              className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-mono font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">Inspection Verification Notes</label>
+                            <textarea
+                              rows={2}
+                              value={inspectNotes}
+                              onChange={(e) => setInspectNotes(e.target.value)}
+                              className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                            />
+                          </div>
+                          <div className="flex justify-end gap-2 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => setInspectNoticeModal(null)}
+                              className="px-4 py-2 rounded-xl border border-slate-200 font-bold"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={noticeActionLoading === inspectNoticeModal.allocationId}
+                              onClick={() =>
+                                handleMoveOutAction(inspectNoticeModal.allocationId, "VERIFY_INSPECTION", {
+                                  deductionsAmount: inspectDeductions,
+                                  inspectionNotes: inspectNotes,
+                                })
+                              }
+                              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                            >
+                              Confirm Inspection Verified
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                 <div className="tab-content bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
                   <div className="p-4 border-b border-slate-100 flex items-center justify-between">
                     <div>
@@ -1533,9 +1774,8 @@ export default function OwnerDashboardPage() {
                     )}
                   </div>
                 </div>
+                </div>
               )}
-
-
 
               {/* TAB 6: BOOKINGS */}
               {activeTab === "bookings" && (
@@ -1686,7 +1926,12 @@ export default function OwnerDashboardPage() {
                       </div>
 
                       <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100 text-xs">
-                        {ownerOverdueList.map((tenant, idx) => (
+                        {ownerOverdueList.length === 0 ? (
+                          <div className="p-6 text-center text-slate-500">
+                            No overdue or pending rent dues right now.
+                          </div>
+                        ) : (
+                        ownerOverdueList.map((tenant, idx) => (
                           <div
                             key={tenant.id}
                             className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -1743,7 +1988,8 @@ export default function OwnerDashboardPage() {
                               )}
                             </div>
                           </div>
-                        ))}
+                        ))
+                        )}
                       </div>
                     </div>
                   </div>

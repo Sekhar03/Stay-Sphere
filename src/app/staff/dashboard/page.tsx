@@ -53,27 +53,13 @@ export default function StaffDashboardPage() {
 
   // Staff Operations (Meter Reading, Complaint Tracker, New Tenant)
   const [ratePerUnit, setRatePerUnit] = useState(9);
-  const [meterList, setMeterList] = useState([
-    { room: "101", previous: 3912, current: 4108, units: 196, bill: 1764, sent: true },
-    { room: "102", previous: 5240, current: 5402, units: 162, bill: 1458, sent: true },
-    { room: "203", previous: 4186, current: 4400, units: 214, bill: 1926, sent: false },
-    { room: "204", previous: 2950, current: 3121, units: 171, bill: 1539, sent: true },
-    { room: "301", previous: 6005, current: 6190, units: 185, bill: 1665, sent: false },
-  ]);
-
-  const [managerComplaints, setManagerComplaints] = useState<any[]>([
-    { id: 1, title: "AC cooling issue", room: "Room 203", status: "Done", time: "8:40 AM", category: "ELECTRICAL", tenantName: "Rohit S.", description: "AC cooling issue" },
-    { id: 2, title: "WiFi slow speed in evening", room: "Room 108", status: "In Progress", time: "9:15 AM", category: "WIFI_INTERNET", tenantName: "Vikram T.", description: "WiFi lag" },
-    { id: 3, title: "Geyser auto-cut not working", room: "Room 301", status: "New", time: "10:10 AM", category: "ELECTRICAL", tenantName: "Amit K.", description: "Geyser thermostat" },
-    { id: 4, title: "Corridor cleaning required", room: "2nd Floor", status: "Done", time: "7:20 AM", category: "CLEANING", tenantName: "Floor Rep", description: "Corridor clean" },
-    { id: 5, title: "Door lock issue", room: "Room 105", status: "New", time: "10:05 AM", category: "OTHER", tenantName: "Karan J.", description: "Lock loose" },
-  ]);
+  const [meterList, setMeterList] = useState<any[]>([]);
 
   const [showNewTenantModal, setShowNewTenantModal] = useState(false);
   const [newTenantForm, setNewTenantForm] = useState({
-    roomBed: "104-A",
-    name: "Rohit Sharma",
-    phone: "+91 98765 43318",
+    roomBed: "",
+    name: "",
+    phone: "",
     rent: 7500,
     deposit: 15000,
     idProof: true,
@@ -96,6 +82,7 @@ export default function StaffDashboardPage() {
   const [liveBeds, setLiveBeds] = useState<any[]>([]);
   const [announcements, setAnnouncements] = useState<any[]>([]);
   const [tenantList, setTenantList] = useState<any[]>([]);
+  const [moveOutNotices, setMoveOutNotices] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [onboardingSubmitting, setOnboardingSubmitting] = useState(false);
 
@@ -124,7 +111,7 @@ export default function StaffDashboardPage() {
   const loadStaffData = async () => {
     setLoading(true);
     try {
-      const [overviewRes, bookingsRes, rentRes, ticketsRes, annRes, bedsRes, tenantsRes] = await Promise.all([
+      const [overviewRes, bookingsRes, rentRes, ticketsRes, annRes, bedsRes, tenantsRes, elecRes, noticesRes] = await Promise.all([
         fetch("/api/staff/overview"),
         fetch("/api/bookings"),
         fetch("/api/owner/rent"),
@@ -132,6 +119,8 @@ export default function StaffDashboardPage() {
         fetch("/api/announcements"),
         fetch("/api/owner/beds"),
         fetch("/api/owner/tenants"),
+        fetch("/api/owner/electricity"),
+        fetch("/api/owner/notices"),
       ]);
 
       if (overviewRes.status === 401 || overviewRes.status === 403) {
@@ -167,10 +156,54 @@ export default function StaffDashboardPage() {
         const data = await tenantsRes.json();
         setTenantList(data.tenants || data.allocations || []);
       }
+      if (elecRes.ok) {
+        const data = await elecRes.json();
+        setMeterList(
+          (data.rooms || []).map((r: any) => ({
+            roomId: r.roomId,
+            room: r.roomNumber,
+            previous: 0,
+            current: 0,
+            units: 0,
+            bill: 0,
+            sent: false,
+          }))
+        );
+      }
+      if (noticesRes.ok) {
+        const data = await noticesRes.json();
+        setMoveOutNotices((data.notices || []).filter((n: any) => n.isActive));
+      }
     } catch (e) {
       console.error("Staff load error:", e);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleStaffNoticeAction = async (
+    allocationId: string,
+    action: "ACCEPT_NOTICE" | "VERIFY_INSPECTION"
+  ) => {
+    try {
+      const res = await fetch("/api/owner/notices", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allocationId, action }),
+      });
+      if (res.ok) {
+        triggerToast(
+          action === "ACCEPT_NOTICE"
+            ? "Move-out notice accepted & verified!"
+            : "Room inspection marked verified!"
+        );
+        loadStaffData();
+      } else {
+        const err = await res.json();
+        triggerToast(err.error || "Permission denied or failed");
+      }
+    } catch {
+      triggerToast("Error updating notice");
     }
   };
 
@@ -766,7 +799,11 @@ export default function StaffDashboardPage() {
                         <span className="text-right">CALCULATED BILL</span>
                       </div>
                       <div className="divide-y divide-slate-100">
-                        {meterList.map((m) => {
+                        {meterList.length === 0 ? (
+                          <div className="p-6 text-center text-slate-500">
+                            No rooms found for sub-meter reading.
+                          </div>
+                        ) : meterList.map((m) => {
                           const units = m.current - m.previous;
                           const bill = units * ratePerUnit;
                           return (
@@ -812,9 +849,36 @@ export default function StaffDashboardPage() {
                       </button>
 
                       <button
-                        onClick={() => {
-                          setMeterList(meterList.map((m) => ({ ...m, sent: true })));
-                          triggerToast("All room tenants notified with electric bills via WhatsApp & SMS!");
+                        onClick={async () => {
+                          const billable = meterList.filter((m) => m.roomId && m.current > m.previous);
+                          if (billable.length === 0) {
+                            triggerToast("Enter a current reading higher than previous for at least one room.");
+                            return;
+                          }
+                          let okCount = 0;
+                          for (const m of billable) {
+                            const r = await fetch("/api/owner/electricity", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                roomId: m.roomId,
+                                previousReading: m.previous,
+                                currentReading: m.current,
+                                ratePerUnit,
+                              }),
+                            });
+                            if (r.ok) okCount++;
+                          }
+                          setMeterList(
+                            meterList.map((m) =>
+                              m.current > m.previous ? { ...m, sent: true } : m
+                            )
+                          );
+                          triggerToast(
+                            okCount > 0
+                              ? `Recorded electricity split for ${okCount} room(s) and updated rent dues.`
+                              : "Failed to record electricity split. Check readings."
+                          );
                         }}
                         className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-extrabold text-xs shadow-md shadow-orange-500/20 flex items-center justify-center gap-2 cursor-pointer"
                       >
@@ -844,30 +908,63 @@ export default function StaffDashboardPage() {
                   </div>
 
                   {/* Notice Period Live Watchlist */}
-                  {liveBeds.filter((b) => b.status === "notice").length > 0 && (
+                  {moveOutNotices.length > 0 && (
                     <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-black uppercase tracking-wider text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full">
-                          Notice Period Watchlist ({liveBeds.filter((b) => b.status === "notice").length} Beds)
+                          Notice Period & Move-Out Watchlist ({moveOutNotices.length})
                         </span>
-                        <span className="text-xs text-amber-900 font-semibold">Vacating soon • Settle deposit upon departure</span>
+                        <span className="text-xs text-amber-900 font-semibold">Accept notice, verify inspection & settle deposit</span>
                       </div>
                       <div className="divide-y divide-amber-200/60 text-xs">
-                        {liveBeds
-                          .filter((b) => b.status === "notice")
-                          .map((b) => (
-                            <div key={b.id || b.bedNumber} className="py-2.5 flex items-center justify-between">
-                              <div>
-                                <span className="font-bold text-slate-900">Room {b.roomNumber} · Bed {b.bedNumber}</span>
-                                <span className="text-slate-600 ml-2">({b.tenantName || "Tenant on notice"})</span>
-                                <div className="text-[11px] text-amber-800">
-                                  Expected Move-out: {b.checkOutDate ? new Date(b.checkOutDate).toLocaleDateString() : "In 30 days"}
-                                </div>
+                        {moveOutNotices.map((n: any) => (
+                          <div key={n.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                              <span className="font-bold text-slate-900">Room {n.roomNumber} · Bed {n.bedNumber}</span>
+                              <span className="text-slate-600 ml-2">({n.tenantName})</span>
+                              <span className="ml-2 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-amber-300 text-amber-800">
+                                {n.noticeStatus === "INSPECTION_VERIFIED"
+                                  ? "Inspection Verified"
+                                  : n.noticeStatus === "ACCEPTED"
+                                  ? "Notice Active"
+                                  : "Pending Acceptance"}
+                              </span>
+                              <div className="text-[11px] text-amber-800">
+                                Starts: {n.noticeStartDate ? new Date(n.noticeStartDate).toLocaleDateString("en-IN") : "Today"} • Expected Move-out: {n.checkOutDate ? new Date(n.checkOutDate).toLocaleDateString("en-IN") : "In 30 days"}
                               </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {n.noticeStatus === "PENDING_ACCEPTANCE" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStaffNoticeAction(n.allocationId, "ACCEPT_NOTICE")}
+                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer"
+                                >
+                                  Accept & Start
+                                </button>
+                              )}
+                              {n.noticeStatus === "ACCEPTED" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStaffNoticeAction(n.allocationId, "VERIFY_INSPECTION")}
+                                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs cursor-pointer"
+                                >
+                                  Verify Inspection
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setSelectedNoticeBed(b);
+                                  setSelectedNoticeBed({
+                                    id: n.bedId,
+                                    bedNumber: n.bedNumber,
+                                    roomNumber: n.roomNumber,
+                                    allocationId: n.allocationId,
+                                    tenantName: n.tenantName,
+                                    securityDeposit: n.securityDeposit,
+                                  });
+                                  setCheckoutDeductions(Number(n.deductionsAmount || 0));
+                                  setCheckoutReason(n.inspectionNotes || "Room inspection clear - no damage");
                                   setShowCheckoutModal(true);
                                 }}
                                 className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs cursor-pointer shadow-xs"
@@ -875,7 +972,8 @@ export default function StaffDashboardPage() {
                                 Process Move-Out & Settle Deposit
                               </button>
                             </div>
-                          ))}
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
@@ -1043,10 +1141,7 @@ export default function StaffDashboardPage() {
                   };
                 });
 
-                const displayComplaints = [
-                  ...liveTickets,
-                  ...managerComplaints.filter((mc) => !liveTickets.some((lt) => lt.title === mc.title)),
-                ];
+                const displayComplaints = [...liveTickets];
 
                 const newCount = displayComplaints.filter((c) => c.status === "New").length;
                 const inProgressCount = displayComplaints.filter((c) => c.status === "In Progress").length;

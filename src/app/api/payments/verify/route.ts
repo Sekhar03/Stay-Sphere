@@ -8,7 +8,7 @@ import { BedStatus, BookingStatus, PaymentStatus, Role } from "@/lib/constants";
 import { sendEmail, getBookingConfirmationTemplate } from "@/lib/email/mailer";
 import { format } from "date-fns";
 import { enforceRateLimit } from "@/lib/rateLimit";
-import { generateSecureReference } from "@/lib/billing/split";
+import { settleSuccessfulPayment } from "@/lib/payments/settlePayment";
 
 export async function POST(req: NextRequest) {
   try {
@@ -117,120 +117,30 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Atomic transaction to settle payment, activate tenant allocation & finalize booking
-    const result = await prisma.$transaction(async (tx) => {
-      const payment = await tx.payment.update({
-        where: { razorpayOrderId: upiOrderReference },
-        data: {
-          razorpayPaymentId: finalUtr,
-          razorpaySignature: "upi-gateway-verified",
-          status: PaymentStatus.SUCCESS,
-        },
-      });
-
-      // 1. If linked to a Booking
-      if (payment.bookingId) {
-        const booking = await tx.booking.update({
-          where: { id: payment.bookingId },
-          data: {
-            status: BookingStatus.CONFIRMED,
-            statusHistory: {
-              create: {
-                fromStatus: BookingStatus.AWAITING_PAYMENT,
-                toStatus: BookingStatus.CONFIRMED,
-                changedBy: auth.user.userId,
-                remarks: `Payment captured via UPI Gateway (UTR: ${finalUtr})`,
-              },
-            },
-          },
-          include: {
-            bed: true,
-            room: true,
-            property: true,
-            tenantUser: { select: { id: true, name: true, email: true, phone: true } },
-          },
-        });
-
-        // Mark bed as OCCUPIED
-        if (booking.bedId) {
-          await tx.bed.update({
-            where: { id: booking.bedId },
-            data: { status: BedStatus.OCCUPIED },
-          });
-
-          // Link to tenant profile
-          const tenantProfile = await tx.tenantProfile.findUnique({
-            where: { userId: booking.tenantUserId },
-          });
-
-          if (tenantProfile) {
-            await tx.tenantProfile.update({
-              where: { id: tenantProfile.id },
-              data: { currentBedId: booking.bedId },
-            });
-
-            await tx.tenantAllocation.create({
-              data: {
-                tenantProfileId: tenantProfile.id,
-                bedId: booking.bedId,
-                bookingId: booking.id,
-                checkInDate: booking.checkInDate,
-                monthlyRent: booking.monthlyRent,
-                rentDueDay: 5,
-                isActive: true,
-              },
-            });
-
-            // Generate initial confirmed Invoice
-            const invoiceNumber = generateSecureReference(`INV-${new Date().getFullYear()}`, 4);
-            await tx.invoice.create({
-              data: {
-                invoiceNumber,
-                tenantProfileId: tenantProfile.id,
-                amount: payment.amount,
-                totalAmount: payment.amount,
-                isPaid: true,
-              },
-            });
-          }
-        }
-
-        return { payment, booking };
-      }
-
-      // 2. If linked to an Invoice (Monthly rent payment)
-      if (payment.invoiceId) {
-        const invoice = await tx.invoice.update({
-          where: { id: payment.invoiceId },
-          data: { isPaid: true },
-          include: { rentSchedule: true },
-        });
-
-        if (invoice.rentScheduleId) {
-          await tx.rentSchedule.update({
-            where: { id: invoice.rentScheduleId },
-            data: {
-              status: "PAID",
-              paidAt: new Date(),
-            },
-          });
-        }
-
-        return { payment, invoice };
-      }
-
-      return { payment };
+    // Atomic & idempotent transaction to settle payment, activate tenant allocation & finalize booking
+    const settledResult = await settleSuccessfulPayment({
+      paymentId: existingPayment.id,
+      utr: finalUtr,
+      signatureTag: "upi-gateway-verified",
+      changedBy: auth.user.userId,
+      remarks: `Payment captured via UPI Gateway (UTR: ${finalUtr})`,
     });
 
+    const result = {
+      payment: settledResult.payment,
+      ...(settledResult.booking ? { booking: settledResult.booking } : {}),
+      ...(settledResult.invoice ? { invoice: settledResult.invoice } : {}),
+    };
+
     // Send confirmation email asynchronously
-    if ("booking" in result && result.booking) {
-      const b = result.booking;
+    if (settledResult.settled && settledResult.payment && settledResult.booking) {
+      const b = settledResult.booking;
       const html = getBookingConfirmationTemplate({
         tenantName: b.tenantUser.name,
         propertyName: b.property.name,
         bookingRef: b.bookingReference,
         checkInDate: format(new Date(b.checkInDate), "dd MMMM yyyy"),
-        amountPaid: Number(result.payment.amount),
+        amountPaid: Number(settledResult.payment.amount),
         roomDetails: `Room ${b.room.roomNumber} (${b.bed?.bedNumber || "Assigned"})`,
       });
 

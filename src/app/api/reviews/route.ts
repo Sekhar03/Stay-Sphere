@@ -43,6 +43,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const existingReview = await prisma.review.findFirst({
+      where: {
+        propertyId: data.propertyId,
+        userId: auth.user.userId,
+      },
+      select: { id: true },
+    });
+
+    if (existingReview) {
+      return NextResponse.json(
+        { error: "You have already submitted a review for this property." },
+        { status: 409 }
+      );
+    }
+
     const review = await prisma.review.create({
       data: {
         propertyId: data.propertyId,

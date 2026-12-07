@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
-import { Role, BedStatus } from "@/lib/constants";
+import { Role, BedStatus, Permissions } from "@/lib/constants";
 import { hashPassword } from "@/lib/auth/jwt";
 
 const SAFE_USER_SELECT = {
@@ -17,10 +17,28 @@ const SAFE_USER_SELECT = {
   avatarUrl: true,
 } as const;
 
+function sanitizeTenantKycPii<T extends Record<string, any>>(profile: T, canViewKycPii: boolean): T {
+  if (canViewKycPii || !profile) return profile;
+  return {
+    ...profile,
+    idProofNumber: profile.idProofNumber ? "REDACTED" : null,
+    idProofDocumentUrl: null,
+  };
+}
+
 export async function GET(req: NextRequest) {
   try {
-    const auth = await requireAuth([Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN]);
+    const auth = await requireAuth(
+      [Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN],
+      Permissions.TENANT_READ
+    );
     if ("errorResponse" in auth) return auth.errorResponse;
+
+    const perms = auth.user.permissions || [];
+    const canViewKycPii =
+      auth.user.role !== Role.PG_STAFF ||
+      perms.includes(Permissions.TENANT_UPDATE) ||
+      perms.includes(Permissions.BOOKING_CHECKIN);
 
     const scope = await resolveScopedPropertyAccess(auth.user);
     if ("errorResponse" in scope) {
@@ -86,11 +104,13 @@ export async function GET(req: NextRequest) {
 
     const formatted = allocations.map((a) => ({
       ...a,
-      tenant: a.tenantProfile,
+      tenant: sanitizeTenantKycPii(a.tenantProfile, canViewKycPii),
       room: a.bed?.room,
     }));
 
-    return NextResponse.json({ allocations: formatted, tenants: allProfiles });
+    const sanitizedProfiles = allProfiles.map((p) => sanitizeTenantKycPii(p, canViewKycPii));
+
+    return NextResponse.json({ allocations: formatted, tenants: sanitizedProfiles });
   } catch (error) {
     console.error("Owner fetch tenants error:", error);
     return NextResponse.json({ error: "Failed to fetch tenants" }, { status: 500 });

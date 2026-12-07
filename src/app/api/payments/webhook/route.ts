@@ -2,7 +2,10 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { verifyUpiWebhookSignature } from "@/lib/payments/upi-gateway";
-import { PaymentStatus, BookingStatus } from "@/lib/constants";
+import { PaymentStatus } from "@/lib/constants";
+import { settleSuccessfulPayment } from "@/lib/payments/settlePayment";
+import { sendEmail, getBookingConfirmationTemplate } from "@/lib/email/mailer";
+import { format } from "date-fns";
 
 export async function POST(req: NextRequest) {
   try {
@@ -62,25 +65,35 @@ export async function POST(req: NextRequest) {
 
     // Handle order.paid (Payment captured)
     if (eventType === "order.paid") {
-      const utr = orderData.utr || payload.utr;
+      const utr = orderData.utr || payload.utr || `upi_txn_${Date.now()}`;
 
       if (payment && payment.status !== PaymentStatus.SUCCESS) {
-        await prisma.$transaction(async (tx) => {
-          await tx.payment.update({
-            where: { id: payment.id },
-            data: {
-              status: PaymentStatus.SUCCESS,
-              razorpayPaymentId: utr || `upi_txn_${Date.now()}`,
-            },
+        const settled = await settleSuccessfulPayment({
+          paymentId: payment.id,
+          utr,
+          signatureTag: "upi-gateway-webhook",
+          changedBy: "SYSTEM_WEBHOOK",
+          remarks: `Payment captured via UPI webhook (UTR: ${utr})`,
+        });
+
+        if (settled.settled && settled.payment && settled.booking && settled.booking.tenantUser?.email) {
+          const b = settled.booking;
+          const html = getBookingConfirmationTemplate({
+            tenantName: b.tenantUser.name,
+            propertyName: b.property.name,
+            bookingRef: b.bookingReference,
+            checkInDate: format(new Date(b.checkInDate), "dd MMMM yyyy"),
+            amountPaid: Number(settled.payment.amount),
+            roomDetails: `Room ${b.room?.roomNumber || "-"} (${b.bed?.bedNumber || "Assigned"})`,
           });
 
-          if (payment.bookingId) {
-            await tx.booking.update({
-              where: { id: payment.bookingId },
-              data: { status: BookingStatus.CONFIRMED },
-            });
-          }
-        });
+          sendEmail({
+            to: b.tenantUser.email,
+            subject: `Booking Confirmed: ${b.property.name} (${b.bookingReference})`,
+            html,
+            template: "BOOKING_CONFIRMED",
+          }).catch(console.error);
+        }
       }
     }
     // Handle order.expired or order.failed

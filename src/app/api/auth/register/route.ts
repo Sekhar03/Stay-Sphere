@@ -1,4 +1,5 @@
 export const dynamic = 'force-dynamic';
+import nodeCrypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { registerSchema } from "@/lib/validators";
@@ -80,7 +81,8 @@ export async function POST(req: NextRequest) {
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-+|-+$/g, "");
-        const slug = `${baseSlug || "stay"}-${Math.random().toString(36).substring(2, 7)}`;
+        const slugSuffix = nodeCrypto.randomBytes(3).toString("hex");
+        const slug = `${baseSlug || "stay"}-${slugSuffix}`;
 
         const images =
           Array.isArray(validatedData.images) && validatedData.images.length > 0

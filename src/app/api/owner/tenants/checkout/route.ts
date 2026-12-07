@@ -92,34 +92,41 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Refund amount must be a non-negative number" }, { status: 400 });
     }
 
-    // 2. Free the Bed: set status to AVAILABLE
-    await prisma.bed.update({
-      where: { id: targetBed.id },
-      data: { status: BedStatus.AVAILABLE },
-    });
-
-    // 3. Mark Allocation as inactive
-    if (alloc) {
-      await prisma.tenantAllocation.update({
-        where: { id: alloc.id },
-        data: {
-          isActive: false,
-          checkOutDate: new Date(),
-        },
+    // 2-4. Atomically release bed, close active allocation, and detach tenant profile
+    await prisma.$transaction(async (tx) => {
+      await tx.bed.update({
+        where: { id: targetBed.id },
+        data: { status: BedStatus.AVAILABLE },
       });
-    }
 
-    // 4. Detach bed from tenant profile
-    if (alloc?.tenantProfileId) {
-      await prisma.tenantProfile.update({
-        where: { id: alloc.tenantProfileId },
+      if (alloc) {
+        await tx.tenantAllocation.update({
+          where: { id: alloc.id },
+          data: {
+            isActive: false,
+            checkOutDate: new Date(),
+            noticeStatus: "COMPLETED",
+            noticeAcceptedAt: alloc.noticeAcceptedAt || new Date(),
+            inspectionVerifiedAt: alloc.inspectionVerifiedAt || new Date(),
+            inspectionNotes: deductionReason || alloc.inspectionNotes || "Move-out inspection clear",
+            deductionsAmount: parsedDeductions,
+            settlementAmount: finalRefund,
+            noticeReviewedBy: auth.user.name,
+          },
+        });
+      }
+
+      if (alloc?.tenantProfileId) {
+        await tx.tenantProfile.update({
+          where: { id: alloc.tenantProfileId },
+          data: { currentBedId: null },
+        });
+      }
+
+      await tx.tenantProfile.updateMany({
+        where: { currentBedId: targetBed.id },
         data: { currentBedId: null },
       });
-    }
-    // Safeguard: Ensure no profile has this bed as currentBedId
-    await prisma.tenantProfile.updateMany({
-      where: { currentBedId: targetBed.id },
-      data: { currentBedId: null },
     });
 
     // 5. Notify the departing tenant

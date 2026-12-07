@@ -36,13 +36,18 @@ export async function POST(req: NextRequest) {
 
     const { propertyId, name, phone, email, visitDate, timeSlot, sharingInterest, notes } = parsed.data;
 
+    const parsedVisitDate = new Date(visitDate);
+    if (Number.isNaN(parsedVisitDate.getTime())) {
+      return NextResponse.json({ error: "Invalid visit date format" }, { status: 400 });
+    }
+
     const property = await prisma.pGProperty.findUnique({
       where: { id: propertyId },
-      select: { id: true, name: true, ownerId: true },
+      select: { id: true, name: true, ownerId: true, isPublished: true, verificationStatus: true },
     });
 
-    if (!property) {
-      return NextResponse.json({ error: "Property not found" }, { status: 404 });
+    if (!property || !property.isPublished || property.verificationStatus !== "APPROVED") {
+      return NextResponse.json({ error: "Property not found or not open for visits" }, { status: 404 });
     }
 
     // Optional logged-in user check
@@ -57,7 +62,7 @@ export async function POST(req: NextRequest) {
         name,
         phone,
         email: email || null,
-        visitDate: new Date(visitDate),
+        visitDate: parsedVisitDate,
         timeSlot,
         sharingInterest: sharingInterest || null,
         notes: notes || null,
