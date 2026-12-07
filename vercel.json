@@ -2,24 +2,12 @@
   "framework": "nextjs",
   "crons": [
     {
-      "path": "/api/cron/expire-holds",
-      "schedule": "*/5 * * * *"
-    },
-    {
       "path": "/api/cron/reconcile-payments",
-      "schedule": "*/5 * * * *"
+      "schedule": "0 2 * * *"
     },
     {
-      "path": "/api/cron/dispatch-outbox",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/db-sync",
+      "path": "/api/cron/expire-holds",
       "schedule": "0 3 * * *"
-    },
-    {
-      "path": "/api/cron/media-cleanup",
-      "schedule": "0 4 * * *"
     }
   ]
 }
