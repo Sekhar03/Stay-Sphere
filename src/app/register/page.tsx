@@ -42,6 +42,51 @@ import {
 } from "lucide-react";
 import MediaUploader, { UploadedMediaItem } from "@/components/media/MediaUploader";
 import DocumentUploader from "@/components/ui/DocumentUploader";
+import { validateGovernmentIdNumber } from "@/lib/validators";
+
+const INDIAN_STATES = [
+  "Andhra Pradesh",
+  "Arunachal Pradesh",
+  "Assam",
+  "Bihar",
+  "Chandigarh",
+  "Chhattisgarh",
+  "Delhi",
+  "Goa",
+  "Gujarat",
+  "Haryana",
+  "Himachal Pradesh",
+  "Jammu and Kashmir",
+  "Jharkhand",
+  "Karnataka",
+  "Kerala",
+  "Madhya Pradesh",
+  "Maharashtra",
+  "Manipur",
+  "Meghalaya",
+  "Mizoram",
+  "Nagaland",
+  "Odisha",
+  "Puducherry",
+  "Punjab",
+  "Rajasthan",
+  "Sikkim",
+  "Tamil Nadu",
+  "Telangana",
+  "Tripura",
+  "Uttar Pradesh",
+  "Uttarakhand",
+  "West Bengal",
+];
+
+const ID_PLACEHOLDERS: Record<string, string> = {
+  "Aadhaar Card": "e.g. 1234 5678 9012 (12 digits)",
+  "PAN Card": "e.g. ABCDE1234F",
+  Passport: "e.g. Z1234567",
+  "Voter ID": "e.g. ABC1234567",
+  "Driving License": "e.g. KA0120200012345",
+  "College Student ID": "e.g. STUD-2026-0412",
+};
 
 const DEFAULT_AMENITIES = [
   { id: "wifi", name: "High-Speed Wi-Fi", icon: Wifi },
@@ -74,9 +119,9 @@ function RegisterForm() {
     }
   }, [searchParams]);
 
-  // Dynamic step navigation:
-  // Tenant: Step 1 (Account) -> Step 2 (KYC) -> Step 3 (Success / Pending Approval)
-  // Owner: Step 1 (Account) -> Step 2 (KYC & Bank) -> Step 3 (Rent Home & Photos) -> Step 4 (Success / Pending Approval)
+  // Dynamic step navigation (both roles use 3 setup steps + Step 4 Success screen):
+  // Tenant: Step 1 (Personal Profile) -> Step 2 (Address & Guardian) -> Step 3 (KYC & Rules) -> Step 4 (Pending Approval)
+  // Owner: Step 1 (Account) -> Step 2 (KYC & Bank) -> Step 3 (Rent Home & Photos) -> Step 4 (Pending Approval)
   const [step, setStep] = useState<number>(1);
 
   // STEP 1: Account Credentials
@@ -84,6 +129,7 @@ function RegisterForm() {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [companyName, setCompanyName] = useState("");
 
   // STEP 2: Owner KYC & Banking Details
@@ -94,10 +140,19 @@ function RegisterForm() {
   const [bankIfscCode, setBankIfscCode] = useState("");
   const [kycDocUrl, setKycDocUrl] = useState("");
 
-  // STEP 2: Tenant KYC Details
+  // Tenant Personal, Address, Guardian & KYC Details
+  const [dateOfBirth, setDateOfBirth] = useState("");
+  const [gender, setGender] = useState<"MALE" | "FEMALE" | "OTHER" | "PREFER_NOT_TO_SAY">("MALE");
+  const [occupation, setOccupation] = useState<"STUDENT" | "WORKING_PROFESSIONAL" | "SELF_EMPLOYED" | "OTHER">("WORKING_PROFESSIONAL");
+  const [organizationName, setOrganizationName] = useState("");
+  const [tenantPhotoUrl, setTenantPhotoUrl] = useState("");
+  const [emergencyContactName, setEmergencyContactName] = useState("");
+  const [emergencyRelation, setEmergencyRelation] = useState("PARENT");
+  const [emergencyContact, setEmergencyContact] = useState("");
+  const [foodPreference, setFoodPreference] = useState<"VEG" | "NON_VEG" | "EGGETARIAN" | "JAIN" | "VEGAN" | "FLEXIBLE">("FLEXIBLE");
+  const [preferredMoveInDate, setPreferredMoveInDate] = useState("");
   const [idProofType, setIdProofType] = useState("Aadhaar Card");
   const [idProofNumber, setIdProofNumber] = useState("");
-  const [emergencyContact, setEmergencyContact] = useState("");
   const [idProofDocUrl, setIdProofDocUrl] = useState("");
 
   // STEP 3 (Owner): Rent Home Property Details, Facilities & Photos
@@ -117,8 +172,8 @@ function RegisterForm() {
   const [addressLine1, setAddressLine1] = useState("");
   const [addressLine2, setAddressLine2] = useState("");
   const [locality, setLocality] = useState("");
-  const [city, setCity] = useState("Bangalore");
-  const [state, setState] = useState("Karnataka");
+  const [city, setCity] = useState(defaultRole === "PG_OWNER" ? "Bangalore" : "");
+  const [state, setState] = useState(defaultRole === "PG_OWNER" ? "Karnataka" : "");
   const [pincode, setPincode] = useState("");
   const [latitude, setLatitude] = useState(12.9352);
   const [longitude, setLongitude] = useState(77.6245);
@@ -256,7 +311,7 @@ function RegisterForm() {
       .catch(() => {});
   }, []);
 
-  const totalSteps = role === "PG_OWNER" ? 3 : 2;
+  const totalSteps = 3;
 
   // Toggle amenity selection
   const toggleAmenity = (id: string) => {
@@ -328,10 +383,24 @@ function RegisterForm() {
   const handleStep1Next = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!name.trim()) return setError("Please enter your full name.");
+    if (!name.trim() || name.trim().length < 2) return setError("Please enter your full name (min 2 characters).");
     if (!email.trim() || !email.includes("@")) return setError("Please enter a valid email address.");
+    const cleanedPhoneDigits = phone.replace(/\D/g, "");
+    if (!phone.trim() || cleanedPhoneDigits.length < 10) {
+      return setError("Please enter a valid 10-digit mobile number.");
+    }
     if (password.length < 8) return setError("Password must be at least 8 characters long.");
-    
+    if (confirmPassword && password !== confirmPassword) {
+      return setError("Password and confirm password do not match.");
+    }
+
+    if (role === "CUSTOMER_TENANT") {
+      if (!dateOfBirth) return setError("Please enter your date of birth.");
+      if (!organizationName.trim()) {
+        return setError("Please enter your college, university, or employer/company name.");
+      }
+    }
+
     // Auto-fill bank account name if owner
     if (role === "PG_OWNER" && !bankAccountName) {
       setBankAccountName(name);
@@ -341,6 +410,28 @@ function RegisterForm() {
     }
 
     setStep(2);
+  };
+
+  // Step 2 Validation for Tenant (Permanent Address & Guardian)
+  const handleTenantStep2Next = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!addressLine1.trim() || addressLine1.trim().length < 5) {
+      return setError("Please enter your permanent house / street address (min 5 characters).");
+    }
+    if (!city.trim()) return setError("Please enter your permanent city / town.");
+    if (!state.trim()) return setError("Please select your permanent state.");
+    if (!/^[1-9][0-9]{5}$/.test(pincode.trim())) {
+      return setError("Please enter a valid 6-digit Indian PIN code.");
+    }
+    if (!emergencyContactName.trim()) {
+      return setError("Please enter an emergency guardian / parent contact name.");
+    }
+    const guardianDigits = emergencyContact.replace(/\D/g, "");
+    if (!emergencyContact.trim() || guardianDigits.length < 10) {
+      return setError("Please enter a valid 10-digit emergency contact mobile number.");
+    }
+    setStep(3);
   };
 
   // Step 2 Validation for Owner
@@ -354,25 +445,46 @@ function RegisterForm() {
     setStep(3);
   };
 
-  // Step 2 Submission for Tenant (Final for Tenant)
+  // Step 3 Submission for Tenant (Final for Tenant)
   const handleTenantFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!idProofNumber.trim()) return setError("Government ID proof number is required.");
-    if (!tcAccepted) return setError("Please review and accept the Terms & Conditions and Resident House Rules to continue.");
+    const idError = validateGovernmentIdNumber(idProofType, idProofNumber);
+    if (idError) return setError(idError);
+    if (!idProofDocUrl.trim()) {
+      return setError("Please upload a scanned image or PDF of your Government ID Proof document.");
+    }
+    if (!tcAccepted) {
+      return setError("Please review and accept the Terms & Conditions and Resident House Rules to continue.");
+    }
 
     setLoading(true);
     try {
       const payload = {
+        fullProfile: true,
         name: name.trim(),
         email: email.trim().toLowerCase(),
-        phone: phone.trim() || undefined,
+        phone: phone.trim(),
         password,
         role: "CUSTOMER_TENANT",
+        dateOfBirth,
+        gender,
+        occupation,
+        organizationName: organizationName.trim(),
+        photoUrl: tenantPhotoUrl.trim() || undefined,
+        addressLine1: addressLine1.trim(),
+        addressLine2: addressLine2.trim() || undefined,
+        city: city.trim(),
+        state: state.trim(),
+        pincode: pincode.trim(),
+        emergencyContactName: emergencyContactName.trim(),
+        emergencyRelation,
+        emergencyContact: emergencyContact.trim(),
+        foodPreference,
+        preferredMoveInDate: preferredMoveInDate || undefined,
         idProofType,
         idProofNumber: idProofNumber.trim(),
-        emergencyContact: emergencyContact.trim() || undefined,
-        idProofDocumentUrl: idProofDocUrl.trim() || undefined,
+        idProofDocumentUrl: idProofDocUrl.trim(),
         tcAccepted: true,
         tcVersion: "v1.0-2026",
       };
@@ -389,8 +501,8 @@ function RegisterForm() {
       }
 
       setRegisteredEmail(email.trim());
-      // Advance to success pending approval screen
-      setStep(3);
+      // Advance to Step 4 Pending Approval screen
+      setStep(4);
     } catch (err: any) {
       setError(err.message || "Registration failed. Please check your information.");
     } finally {
@@ -479,8 +591,7 @@ function RegisterForm() {
   };
 
   // SUCCESS SCREEN (Pending Admin Approval)
-  const isSuccessScreen =
-    (role === "CUSTOMER_TENANT" && step === 3) || (role === "PG_OWNER" && step === 4);
+  const isSuccessScreen = step === 4;
 
   if (isSuccessScreen) {
     return (
@@ -514,7 +625,7 @@ function RegisterForm() {
                 1
               </span>
               <div>
-                <strong className="text-slate-900">Admin Document Review:</strong> Our administrative compliance team inspects your identity proofs, banking payout details{role === "PG_OWNER" ? ", rent home photos, and property features" : ""}.
+                <strong className="text-slate-900">Admin Document Review:</strong> Our administrative compliance team inspects your identity proofs, {role === "PG_OWNER" ? "banking payout details, rent home photos, and property features" : "permanent residential address, guardian contact, and uploaded ID documentation"}.
               </div>
             </div>
 
@@ -576,22 +687,30 @@ function RegisterForm() {
 
         <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
           {step === 1
-            ? "Create an Account"
+            ? role === "CUSTOMER_TENANT"
+              ? "Resident Account & Personal Profile"
+              : "Create a Host Account"
             : step === 2
             ? role === "PG_OWNER"
               ? "Owner KYC & Banking Setup"
-              : "Resident ID Verification"
-            : "Rent Home Details, Facilities & Photos"}
+              : "Permanent Address & Guardian Details"
+            : role === "PG_OWNER"
+            ? "Rent Home Details, Facilities & Photos"
+            : "Government ID KYC & Terms Agreement"}
         </h2>
 
         <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
           {step === 1
-            ? "Join StaySphere for verified coliving stays and seamless property management"
+            ? role === "CUSTOMER_TENANT"
+              ? "Step 1 of 3: Account login details, personal background, and resident profile"
+              : "Step 1 of 3: Join StaySphere for verified coliving property management"
             : step === 2
             ? role === "PG_OWNER"
               ? "Step 2 of 3: Submit identity & payout bank credentials for administrator approval"
-              : "Step 2 of 2: Submit government identification for swift admin clearance"
-            : "Step 3 of 3: Provide rent home photos, facility features & pricing"}
+              : "Step 2 of 3: Permanent residential address and emergency guardian contact"
+            : role === "PG_OWNER"
+            ? "Step 3 of 3: Provide rent home photos, facility features & pricing"
+            : "Step 3 of 3: Upload verified Government ID document & accept resident guidelines"}
         </p>
 
         {/* Progress Bar - Apple Segmented Style */}
@@ -605,7 +724,7 @@ function RegisterForm() {
               }`}>
                 1
               </span>
-              <span>Account</span>
+              <span>{role === "CUSTOMER_TENANT" ? "Personal" : "Account"}</span>
             </div>
 
             <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full transition-all ${
@@ -616,21 +735,19 @@ function RegisterForm() {
               }`}>
                 2
               </span>
-              <span>KYC</span>
+              <span>{role === "CUSTOMER_TENANT" ? "Address & Guardian" : "KYC"}</span>
             </div>
 
-            {role === "PG_OWNER" && (
-              <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full transition-all ${
-                step >= 3 ? "bg-white text-slate-900 shadow-sm" : "text-slate-400"
+            <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full transition-all ${
+              step >= 3 ? "bg-white text-slate-900 shadow-sm" : "text-slate-400"
+            }`}>
+              <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                step >= 3 ? "bg-blue-600 text-white" : "bg-black/10 text-slate-600"
               }`}>
-                <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                  step >= 3 ? "bg-blue-600 text-white" : "bg-black/10 text-slate-600"
-                }`}>
-                  3
-                </span>
-                <span>Rent Home</span>
-              </div>
-            )}
+                3
+              </span>
+              <span>{role === "PG_OWNER" ? "Rent Home" : "KYC & Rules"}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -651,7 +768,10 @@ function RegisterForm() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
               type="button"
-              onClick={() => setRole("CUSTOMER_TENANT")}
+              onClick={() => {
+                setRole("CUSTOMER_TENANT");
+                setError(null);
+              }}
               className={`p-4 rounded-2xl border text-left transition-all duration-200 cursor-pointer flex flex-col justify-between gap-3 btn-press ${
                 role === "CUSTOMER_TENANT"
                   ? "border-blue-600/40 bg-blue-50/50 shadow-sm ring-1 ring-blue-500/20 text-blue-950"
@@ -682,7 +802,12 @@ function RegisterForm() {
 
             <button
               type="button"
-              onClick={() => setRole("PG_OWNER")}
+              onClick={() => {
+                setRole("PG_OWNER");
+                setError(null);
+                if (!city) setCity("Bangalore");
+                if (!state) setState("Karnataka");
+              }}
               className={`p-4 rounded-2xl border text-left transition-all duration-200 cursor-pointer flex flex-col justify-between gap-3 btn-press ${
                 role === "PG_OWNER"
                   ? "border-blue-600/40 bg-blue-50/50 shadow-sm ring-1 ring-blue-500/20 text-blue-950"
@@ -751,12 +876,13 @@ function RegisterForm() {
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-              Mobile Number
+              Mobile Number *
             </label>
             <div className="relative">
               <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="tel"
+                required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+91 98765 43210"
@@ -764,6 +890,81 @@ function RegisterForm() {
               />
             </div>
           </div>
+
+          {role === "CUSTOMER_TENANT" && (
+            <div className="space-y-4 pt-1 border-t border-slate-100">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Date of Birth *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={dateOfBirth}
+                    max={new Date(Date.now() - 15 * 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0]}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className="w-full bg-black/[0.03] border border-black/[0.08] rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Gender *
+                  </label>
+                  <select
+                    value={gender}
+                    onChange={(e) => setGender(e.target.value as any)}
+                    className="w-full bg-black/[0.03] border border-black/[0.08] rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all"
+                  >
+                    <option value="MALE">Male</option>
+                    <option value="FEMALE">Female</option>
+                    <option value="OTHER">Other</option>
+                    <option value="PREFER_NOT_TO_SAY">Prefer not to say</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Occupation / Status *
+                  </label>
+                  <select
+                    value={occupation}
+                    onChange={(e) => setOccupation(e.target.value as any)}
+                    className="w-full bg-black/[0.03] border border-black/[0.08] rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all"
+                  >
+                    <option value="WORKING_PROFESSIONAL">Working Professional</option>
+                    <option value="STUDENT">College Student</option>
+                    <option value="SELF_EMPLOYED">Self-Employed / Freelancer</option>
+                    <option value="OTHER">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                    {occupation === "STUDENT" ? "College / University Name *" : "Employer / Organization Name *"}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={organizationName}
+                    onChange={(e) => setOrganizationName(e.target.value)}
+                    placeholder={occupation === "STUDENT" ? "e.g. Christ University, Bangalore" : "e.g. Infosys / TCS / Startup"}
+                    className="w-full bg-black/[0.03] border border-black/[0.08] rounded-xl px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all"
+                  />
+                </div>
+              </div>
+
+              <DocumentUploader
+                label="Resident Passport Photo / Selfie (Recommended)"
+                helperText="Upload a clear JPG, PNG or WebP face photo (up to 15MB)"
+                accept="image/png,image/jpeg,image/webp,image/heic"
+                value={tenantPhotoUrl}
+                onChange={setTenantPhotoUrl}
+                purpose="PROFILE"
+              />
+            </div>
+          )}
 
           {role === "PG_OWNER" && (
             <div>
@@ -783,21 +984,40 @@ function RegisterForm() {
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-              Password (Min 8 Characters) *
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full bg-black/[0.03] border border-black/[0.08] rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all duration-200"
-              />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                Password (Min 8 Chars) *
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  className="w-full bg-black/[0.03] border border-black/[0.08] rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all duration-200"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                Confirm Password *
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  className="w-full bg-black/[0.03] border border-black/[0.08] rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all duration-200"
+                />
+              </div>
             </div>
           </div>
 
@@ -805,108 +1025,197 @@ function RegisterForm() {
             type="submit"
             className="apple-btn-primary w-full py-3 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer mt-2"
           >
-            <span>Continue to KYC & Verification</span>
+            <span>{role === "CUSTOMER_TENANT" ? "Continue to Address & Guardian Details" : "Continue to Owner KYC & Bank Setup"}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
       )}
 
       {/* ========================================================= */}
-      {/* STEP 2: TENANT KYC FORM                                   */}
+      {/* STEP 2: TENANT PERMANENT ADDRESS & EMERGENCY GUARDIAN     */}
       {/* ========================================================= */}
       {step === 2 && role === "CUSTOMER_TENANT" && (
-        <form onSubmit={handleTenantFinalSubmit} className="space-y-4">
-          <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-900 text-xs flex items-start gap-2">
-            <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+        <form onSubmit={handleTenantStep2Next} className="space-y-4">
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 text-xs flex items-start gap-2">
+            <MapPin className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
             <span>
-              All KYC documentation is verified by StaySphere administrators before granting full platform access.
+              PG properties require a verified permanent residential address and local/parent emergency contact under resident police verification guidelines.
             </span>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Government ID Proof Type *
-            </label>
-            <select
-              value={idProofType}
-              onChange={(e) => setIdProofType(e.target.value)}
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:outline-none focus:border-blue-500"
-            >
-              <option value="Aadhaar Card">Aadhaar Card</option>
-              <option value="PAN Card">PAN Card</option>
-              <option value="Passport">Passport</option>
-              <option value="Voter ID">Voter ID</option>
-              <option value="Driving License">Driving License</option>
-              <option value="College Student ID">College Student ID</option>
-            </select>
-          </div>
+          <div className="space-y-3">
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider border-b border-slate-100 pb-1">
+              Permanent / Home Address
+            </h3>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              ID Proof Document Number *
-            </label>
-            <div className="relative">
-              <CreditCard className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                House / Flat No., Building & Street Address *
+              </label>
               <input
                 type="text"
                 required
-                value={idProofNumber}
-                onChange={(e) => setIdProofNumber(e.target.value)}
-                placeholder="e.g. 1234 5678 9012"
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-3 py-2.5 text-xs font-mono text-slate-900 focus:outline-none focus:border-blue-500 transition-colors"
+                value={addressLine1}
+                onChange={(e) => setAddressLine1(e.target.value)}
+                placeholder="e.g. Flat 304, Sai Krupa Residency, MG Road"
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
               />
             </div>
-          </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Emergency Contact Phone
-            </label>
-            <div className="relative">
-              <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Area / Locality / Landmark
+              </label>
               <input
-                type="tel"
-                value={emergencyContact}
-                onChange={(e) => setEmergencyContact(e.target.value)}
-                placeholder="+91 94371 11222 (Parent / Guardian)"
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-3 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-blue-500 transition-colors"
+                type="text"
+                value={addressLine2}
+                onChange={(e) => setAddressLine2(e.target.value)}
+                placeholder="e.g. Near Metro Station, Sector 12"
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
               />
             </div>
-          </div>
 
-          <DocumentUploader
-            label="Upload ID Proof Document (Aadhaar / Passport / Voter ID)"
-            helperText="Upload PDF, JPG, PNG or WebP document (up to 15MB)"
-            value={idProofDocUrl}
-            onChange={setIdProofDocUrl}
-            purpose="KYC"
-          />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  City / District *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="e.g. Pune / Jaipur"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
 
-          {/* Terms & Conditions Acceptance Checkbox */}
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-            <label className="flex items-start gap-2.5 cursor-pointer">
-              <input
-                type="checkbox"
-                required
-                checked={tcAccepted}
-                onChange={(e) => setTcAccepted(e.target.checked)}
-                className="mt-0.5 w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
-              />
-              <span className="text-xs text-slate-700 leading-relaxed">
-                I have read and accept the{" "}
-                <Link
-                  href="/terms"
-                  target="_blank"
-                  className="font-bold text-blue-600 hover:underline"
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  State *
+                </label>
+                <select
+                  required
+                  value={state}
+                  onChange={(e) => setState(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
                 >
-                  StaySphere Terms &amp; Conditions
-                </Link>{" "}
-                and Coliving Resident Rules. I acknowledge that my ID proof and details will be shared with the PG owner/operator for verification and approval.
-              </span>
-            </label>
-            <div className="flex items-center gap-1.5 text-[10px] text-slate-400 pl-6">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Digital agreement timestamp &amp; version will be logged for owner verification.</span>
+                  <option value="">Select state</option>
+                  {INDIAN_STATES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  6-Digit PIN Code *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={6}
+                  value={pincode}
+                  onChange={(e) => setPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="e.g. 560034"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3 pt-2">
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider border-b border-slate-100 pb-1">
+              Emergency / Parent Guardian Contact
+            </h3>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Guardian / Parent Full Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={emergencyContactName}
+                  onChange={(e) => setEmergencyContactName(e.target.value)}
+                  placeholder="e.g. Rajesh Sharma"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Relationship *
+                </label>
+                <select
+                  value={emergencyRelation}
+                  onChange={(e) => setEmergencyRelation(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
+                >
+                  <option value="PARENT">Parent (Father / Mother)</option>
+                  <option value="GUARDIAN">Legal Guardian</option>
+                  <option value="SPOUSE">Spouse</option>
+                  <option value="SIBLING">Sibling</option>
+                  <option value="FRIEND">Local Emergency Contact / Friend</option>
+                  <option value="OTHER">Other Relative</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Emergency Contact Mobile Number *
+              </label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="tel"
+                  required
+                  value={emergencyContact}
+                  onChange={(e) => setEmergencyContact(e.target.value)}
+                  placeholder="+91 94371 11222"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3 pt-2">
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider border-b border-slate-100 pb-1">
+              Stay Preferences (Optional)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Dietary / Meal Preference
+                </label>
+                <select
+                  value={foodPreference}
+                  onChange={(e) => setFoodPreference(e.target.value as any)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
+                >
+                  <option value="FLEXIBLE">Flexible (All PG Meals)</option>
+                  <option value="VEG">Pure Vegetarian</option>
+                  <option value="NON_VEG">Non-Vegetarian</option>
+                  <option value="EGGETARIAN">Eggetarian</option>
+                  <option value="JAIN">Jain Food</option>
+                  <option value="VEGAN">Vegan</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Expected Move-in Date
+                </label>
+                <input
+                  type="date"
+                  value={preferredMoveInDate}
+                  onChange={(e) => setPreferredMoveInDate(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
             </div>
           </div>
 
@@ -922,18 +1231,125 @@ function RegisterForm() {
 
             <button
               type="submit"
+              className="apple-btn-primary flex-1 py-3 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span>Continue to Government ID KYC</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* ========================================================= */}
+      {/* STEP 3: TENANT GOVERNMENT ID KYC & AGREEMENT              */}
+      {/* ========================================================= */}
+      {step === 3 && role === "CUSTOMER_TENANT" && (
+        <form onSubmit={handleTenantFinalSubmit} className="space-y-4">
+          <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-900 text-xs flex items-start gap-2">
+            <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+            <span>
+              Your Government ID, permanent address ({city}, {pincode}), and guardian contact ({emergencyContactName}) will be sent directly to the StaySphere Admin Panel for verification &amp; account activation.
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Government ID Proof Type *
+              </label>
+              <select
+                value={idProofType}
+                onChange={(e) => setIdProofType(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:outline-none focus:border-blue-500"
+              >
+                <option value="Aadhaar Card">Aadhaar Card</option>
+                <option value="PAN Card">PAN Card</option>
+                <option value="Passport">Passport</option>
+                <option value="Voter ID">Voter ID</option>
+                <option value="Driving License">Driving License</option>
+                <option value="College Student ID">College Student ID</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                ID Proof Document Number *
+              </label>
+              <div className="relative">
+                <CreditCard className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  required
+                  value={idProofNumber}
+                  onChange={(e) => setIdProofNumber(e.target.value)}
+                  placeholder={ID_PLACEHOLDERS[idProofType] || "Enter ID Number"}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-3 py-2.5 text-xs font-mono text-slate-900 focus:outline-none focus:border-blue-500 transition-colors"
+                />
+              </div>
+            </div>
+          </div>
+
+          <DocumentUploader
+            label="Upload Government ID Proof Document (Front / PDF)"
+            helperText="Required — Upload PDF, JPG, PNG or WebP document (up to 15MB)"
+            value={idProofDocUrl}
+            onChange={setIdProofDocUrl}
+            purpose="KYC"
+            required
+          />
+
+          {/* Terms & Conditions Acceptance Checkbox */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                required
+                checked={tcAccepted}
+                onChange={(e) => setTcAccepted(e.target.checked)}
+                className="mt-0.5 w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
+              />
+              <span className="text-xs text-slate-700 leading-relaxed">
+                I confirm that all personal, address, guardian, and ID details provided are accurate, and I accept the{" "}
+                <Link
+                  href="/terms"
+                  target="_blank"
+                  className="font-bold text-blue-600 hover:underline"
+                >
+                  StaySphere Terms &amp; Conditions
+                </Link>{" "}
+                and Coliving Resident Rules for administrator verification and activation.
+              </span>
+            </label>
+            <div className="flex items-center gap-1.5 text-[10px] text-slate-400 pl-6">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+              <span>Digital agreement timestamp &amp; version will be logged for admin &amp; owner verification.</span>
+            </div>
+          </div>
+
+          <div className="pt-2 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setStep(2)}
+              className="py-3 px-4 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back</span>
+            </button>
+
+            <button
+              type="submit"
               disabled={loading}
               className="flex-1 py-3 px-4 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
             >
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Submitting Registration...</span>
+                  <span>Submitting Application...</span>
                 </>
               ) : (
                 <>
                   <ShieldCheck className="w-4 h-4" />
-                  <span>Submit for Admin Approval</span>
+                  <span>Submit Registration for Admin Approval</span>
                 </>
               )}
             </button>

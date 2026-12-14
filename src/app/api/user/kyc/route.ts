@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
-import { isSafeHttpOrRelativeUrl } from "@/lib/validators";
+import { isSafeHttpOrRelativeUrl, validateGovernmentIdNumber } from "@/lib/validators";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 import { z } from "zod";
 
 const ownerKycSchema = z.object({
@@ -45,6 +46,26 @@ const tenantKycSchema = z.object({
     .refine((v) => v === "" || /^[+\d\s-]{8,20}$/.test(v), "Invalid emergency contact number")
     .optional()
     .nullable(),
+  emergencyContactName: z.string().trim().max(80).optional().nullable(),
+  emergencyRelation: z.string().trim().max(40).optional().nullable(),
+  occupation: z.string().trim().max(40).optional().nullable(),
+  organizationName: z.string().trim().max(120).optional().nullable(),
+  addressLine1: z.string().trim().max(200).optional().nullable(),
+  addressLine2: z.string().trim().max(200).optional().nullable(),
+  city: z.string().trim().max(80).optional().nullable(),
+  state: z.string().trim().max(80).optional().nullable(),
+  pincode: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^[1-9][0-9]{5}$/.test(v), "Invalid 6-digit Indian PIN code")
+    .optional()
+    .nullable(),
+  photoUrl: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || isSafeHttpOrRelativeUrl(v), "Invalid photo URL")
+    .optional()
+    .nullable(),
   idProofType: z
     .string()
     .trim()
@@ -53,15 +74,19 @@ const tenantKycSchema = z.object({
   idProofNumber: z
     .string()
     .trim()
-    .min(6, "ID proof number must be at least 6 characters")
-    .max(30, "ID proof number is too long")
-    .refine((v) => /^[A-Za-z0-9\-\s]{6,30}$/.test(v), "ID proof number contains invalid characters"),
+    .min(4, "ID proof number must be at least 4 characters")
+    .max(30, "ID proof number is too long"),
   idProofDocumentUrl: z
     .string()
     .trim()
     .refine((v) => v === "" || isSafeHttpOrRelativeUrl(v), "Invalid ID proof document URL")
     .optional()
     .nullable(),
+}).superRefine((data, ctx) => {
+  const err = validateGovernmentIdNumber(data.idProofType, data.idProofNumber);
+  if (err) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["idProofNumber"], message: err });
+  }
 });
 
 // GET /api/user/kyc - get current user's KYC details & verification status
@@ -106,7 +131,21 @@ export async function GET() {
         where: { userId: session.userId },
         select: {
           id: true,
+          dateOfBirth: true,
+          gender: true,
+          occupation: true,
+          organizationName: true,
+          emergencyContactName: true,
+          emergencyRelation: true,
           emergencyContact: true,
+          addressLine1: true,
+          addressLine2: true,
+          city: true,
+          state: true,
+          pincode: true,
+          foodPreference: true,
+          preferredMoveInDate: true,
+          photoUrl: true,
           idProofType: true,
           idProofNumber: true,
           idProofDocumentUrl: true,
@@ -220,6 +259,16 @@ export async function POST(req: NextRequest) {
 
       const {
         emergencyContact,
+        emergencyContactName,
+        emergencyRelation,
+        occupation,
+        organizationName,
+        addressLine1,
+        addressLine2,
+        city,
+        state,
+        pincode,
+        photoUrl,
         idProofType,
         idProofNumber,
         idProofDocumentUrl,
@@ -238,7 +287,17 @@ export async function POST(req: NextRequest) {
       const updated = await prisma.tenantProfile.update({
         where: { id: tenant.id },
         data: {
-          emergencyContact: emergencyContact || undefined,
+          ...(emergencyContact ? { emergencyContact } : {}),
+          ...(emergencyContactName ? { emergencyContactName } : {}),
+          ...(emergencyRelation ? { emergencyRelation } : {}),
+          ...(occupation ? { occupation } : {}),
+          ...(organizationName ? { organizationName } : {}),
+          ...(addressLine1 ? { addressLine1 } : {}),
+          ...(addressLine2 !== undefined ? { addressLine2: addressLine2 || null } : {}),
+          ...(city ? { city } : {}),
+          ...(state ? { state } : {}),
+          ...(pincode ? { pincode } : {}),
+          ...(photoUrl ? { photoUrl } : {}),
           idProofType,
           idProofNumber,
           idProofDocumentUrl: idProofDocumentUrl || null,
@@ -247,6 +306,8 @@ export async function POST(req: NextRequest) {
           rejectionReason: null, // Clear any previous rejection
         },
       });
+
+      await invalidateCachePrefix("admin:stats:");
 
       // Audit log
       await prisma.auditLog.create({

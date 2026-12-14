@@ -60,16 +60,21 @@ import {
   TrendingUp,
   UserCheck,
   UserCog,
+  UserPlus,
   Users,
   Utensils,
   Wallet,
   X,
   Zap,
+  KeyRound,
   type LucideIcon,
 } from "lucide-react";
 import AdminLoginForm from "@/components/admin/AdminLoginForm";
 import LiveSystemDiagram from "@/components/admin/LiveSystemDiagram";
 import { ErrorState, LoadingState } from "@/components/ui/states";
+import DocumentUploader from "@/components/ui/DocumentUploader";
+import { STAFF_ROLE_PERMISSIONS, type StaffRole } from "@/lib/constants";
+import { validateGovernmentIdNumber } from "@/lib/validators";
 import { toast as sonnerToast } from "sonner";
 import {
   Badge,
@@ -229,6 +234,135 @@ function buildRevenueChart(series: any[], width = 760, height = 220) {
   return { width, height, padding, innerHeight, max, coords, line, area, gridValues };
 }
 
+const ADMIN_INDIAN_STATES = [
+  "Andhra Pradesh",
+  "Assam",
+  "Bihar",
+  "Chandigarh",
+  "Chhattisgarh",
+  "Delhi",
+  "Goa",
+  "Gujarat",
+  "Haryana",
+  "Himachal Pradesh",
+  "Jammu and Kashmir",
+  "Jharkhand",
+  "Karnataka",
+  "Kerala",
+  "Madhya Pradesh",
+  "Maharashtra",
+  "Odisha",
+  "Punjab",
+  "Rajasthan",
+  "Tamil Nadu",
+  "Telangana",
+  "Uttar Pradesh",
+  "Uttarakhand",
+  "West Bengal",
+];
+
+function getUserLifecycleStatus(user: any): {
+  label: string;
+  tone: Tone;
+  isPendingApproval: boolean;
+  isRejected: boolean;
+} {
+  if (user.isActive) {
+    return { label: "Active", tone: "emerald", isPendingApproval: false, isRejected: false };
+  }
+  const hasRejection = Boolean(user.ownerProfile?.rejectionReason || user.tenantProfile?.rejectionReason);
+  if (hasRejection) {
+    return { label: "Rejected", tone: "rose", isPendingApproval: false, isRejected: true };
+  }
+  const isUnverifiedProfile =
+    (user.role === "CUSTOMER_TENANT" && !user.tenantProfile?.isKycVerified) ||
+    (user.role === "PG_OWNER" && !user.ownerProfile?.isKycVerified);
+  if (isUnverifiedProfile) {
+    return { label: "Pending Approval", tone: "amber", isPendingApproval: true, isRejected: false };
+  }
+  return { label: "Suspended", tone: "rose", isPendingApproval: false, isRejected: false };
+}
+
+type CreateUserFormState = {
+  role: "CUSTOMER_TENANT" | "PG_OWNER" | "PG_STAFF" | "SUPER_ADMIN";
+  name: string;
+  email: string;
+  phone: string;
+  password: string;
+  activateImmediately: boolean;
+  verifyKycImmediately: boolean;
+  sendCredentialsEmail: boolean;
+  dateOfBirth: string;
+  gender: "MALE" | "FEMALE" | "OTHER" | "PREFER_NOT_TO_SAY";
+  occupation: "STUDENT" | "WORKING_PROFESSIONAL" | "SELF_EMPLOYED" | "OTHER";
+  organizationName: string;
+  addressLine1: string;
+  addressLine2: string;
+  city: string;
+  state: string;
+  pincode: string;
+  emergencyContactName: string;
+  emergencyRelation: string;
+  emergencyContact: string;
+  foodPreference: "VEG" | "NON_VEG" | "EGGETARIAN" | "JAIN" | "VEGAN" | "FLEXIBLE";
+  preferredMoveInDate: string;
+  photoUrl: string;
+  idProofType: string;
+  idProofNumber: string;
+  idProofDocumentUrl: string;
+  companyName: string;
+  panNumber: string;
+  gstNumber: string;
+  bankAccountName: string;
+  bankAccountNumber: string;
+  bankIfscCode: string;
+  kycDocUrl: string;
+  ownerId: string;
+  propertyId: string;
+  staffRole: StaffRole;
+  permissions: string[];
+};
+
+const EMPTY_CREATE_USER_FORM: CreateUserFormState = {
+  role: "CUSTOMER_TENANT",
+  name: "",
+  email: "",
+  phone: "",
+  password: "",
+  activateImmediately: true,
+  verifyKycImmediately: true,
+  sendCredentialsEmail: true,
+  dateOfBirth: "",
+  gender: "MALE",
+  occupation: "WORKING_PROFESSIONAL",
+  organizationName: "",
+  addressLine1: "",
+  addressLine2: "",
+  city: "",
+  state: "",
+  pincode: "",
+  emergencyContactName: "",
+  emergencyRelation: "PARENT",
+  emergencyContact: "",
+  foodPreference: "FLEXIBLE",
+  preferredMoveInDate: "",
+  photoUrl: "",
+  idProofType: "Aadhaar Card",
+  idProofNumber: "",
+  idProofDocumentUrl: "",
+  companyName: "",
+  panNumber: "",
+  gstNumber: "",
+  bankAccountName: "",
+  bankAccountNumber: "",
+  bankIfscCode: "",
+  kycDocUrl: "",
+  ownerId: "",
+  propertyId: "",
+  staffRole: "PROPERTY_MANAGER",
+  permissions: [...STAFF_ROLE_PERMISSIONS.PROPERTY_MANAGER],
+};
+
 export default function AdminDashboardPage() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
@@ -320,6 +454,84 @@ export default function AdminDashboardPage() {
   const [commandIndex, setCommandIndex] = useState(0);
 
   const [opsRunning, setOpsRunning] = useState<string | null>(null);
+  const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [createUserError, setCreateUserError] = useState<string | null>(null);
+  const [createUserForm, setCreateUserForm] = useState<CreateUserFormState>(EMPTY_CREATE_USER_FORM);
+
+  const openCreateUserModal = (presetRole: CreateUserFormState["role"] = "CUSTOMER_TENANT") => {
+    setCreateUserError(null);
+    setCreateUserForm({
+      ...EMPTY_CREATE_USER_FORM,
+      role: presetRole,
+      ownerId: kycOwners[0]?.profileId || "",
+      permissions: [...STAFF_ROLE_PERMISSIONS.PROPERTY_MANAGER],
+    });
+    setCreateUserModalOpen(true);
+  };
+
+  const generateTempPassword = () => {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    let out = "Stay@";
+    for (let i = 0; i < 8; i++) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    setCreateUserForm((prev) => ({ ...prev, password: out }));
+  };
+
+  const handleCreateUserSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateUserError(null);
+    if (!createUserForm.name.trim() || !createUserForm.email.trim()) {
+      setCreateUserError("Full name and email address are required.");
+      return;
+    }
+    if (createUserForm.password.length < 8) {
+      setCreateUserError("Password must be at least 8 characters long.");
+      return;
+    }
+    if (createUserForm.role === "CUSTOMER_TENANT") {
+      if (!createUserForm.phone.trim()) {
+        setCreateUserError("Mobile number is required when creating a tenant resident.");
+        return;
+      }
+      if (createUserForm.idProofNumber.trim()) {
+        const idErr = validateGovernmentIdNumber(createUserForm.idProofType, createUserForm.idProofNumber);
+        if (idErr) {
+          setCreateUserError(idErr);
+          return;
+        }
+      }
+      if (createUserForm.pincode.trim() && !/^[1-9][0-9]{5}$/.test(createUserForm.pincode.trim())) {
+        setCreateUserError("Enter a valid 6-digit Indian PIN code.");
+        return;
+      }
+    }
+    if (createUserForm.role === "PG_STAFF" && !createUserForm.ownerId) {
+      setCreateUserError("Please select the PG Owner supervising this staff member.");
+      return;
+    }
+
+    setCreatingUser(true);
+    try {
+      const response = await fetch("/api/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(createUserForm),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(data?.error || "Failed to create user account.");
+      }
+      showToast("success", data?.message || `${createUserForm.name} created successfully.`);
+      setCreateUserModalOpen(false);
+      await loadAdminData({ silent: true });
+    } catch (err) {
+      setCreateUserError(err instanceof Error ? err.message : "Could not create user.");
+    } finally {
+      setCreatingUser(false);
+    }
+  };
 
   const runOperation = async (opName: string, endpoint: string, successMsg: string) => {
     setOpsRunning(opName);
@@ -524,15 +736,26 @@ export default function AdminDashboardPage() {
     setCurrentUser(null);
   };
 
-  const toggleUserActive = async (user: any) => {
+  const toggleUserActive = async (user: any, approveKyc = false) => {
     try {
       const response = await fetch("/api/admin/users", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id, isActive: !user.isActive }),
+        body: JSON.stringify({
+          userId: user.id,
+          isActive: !user.isActive,
+          ...(approveKyc ? { approveKyc: true, isKycVerified: true } : {}),
+        }),
       });
       if (!response.ok) throw new Error(await readApiError(response));
-      showToast("success", `${user.name} has been ${user.isActive ? "suspended" : "reactivated"}.`);
+      showToast(
+        "success",
+        user.isActive
+          ? `${user.name} has been suspended.`
+          : approveKyc
+          ? `${user.name} approved, KYC verified, and activated!`
+          : `${user.name} has been activated.`
+      );
       await loadAdminData({ silent: true });
     } catch (error) {
       showToast("error", error instanceof Error ? error.message : "Could not update this user.");
@@ -540,8 +763,20 @@ export default function AdminDashboardPage() {
   };
 
   const requestToggleUser = (user: any) => {
+    const lifecycle = getUserLifecycleStatus(user);
+    if (!user.isActive && lifecycle.isPendingApproval) {
+      setConfirmTarget({
+        title: `Approve KYC & Activate ${user.name}?`,
+        description:
+          "This activates their login account, marks their KYC profile verified, publishes pending properties (if Owner), and sends their activation email.",
+        confirmLabel: "Approve & Activate",
+        tone: "emerald",
+        onConfirm: () => toggleUserActive(user, true),
+      });
+      return;
+    }
     if (!user.isActive) {
-      void toggleUserActive(user);
+      void toggleUserActive(user, false);
       return;
     }
     setConfirmTarget({
@@ -549,7 +784,7 @@ export default function AdminDashboardPage() {
       description: "They will be signed out immediately and unable to access their portal until reactivated.",
       confirmLabel: "Suspend user",
       tone: "rose",
-      onConfirm: () => toggleUserActive(user),
+      onConfirm: () => toggleUserActive(user, false),
     });
   };
 
@@ -749,8 +984,10 @@ export default function AdminDashboardPage() {
     const query = userSearch.trim().toLowerCase();
     return usersList.filter((user) => {
       if (userRole !== "ALL" && user.role !== userRole) return false;
+      const lifecycle = getUserLifecycleStatus(user);
       if (userStatus === "ACTIVE" && !user.isActive) return false;
-      if (userStatus === "SUSPENDED" && user.isActive) return false;
+      if (userStatus === "PENDING" && !lifecycle.isPendingApproval) return false;
+      if (userStatus === "SUSPENDED" && (user.isActive || lifecycle.isPendingApproval)) return false;
       if (!query) return true;
       return (
         user.name?.toLowerCase().includes(query) ||
@@ -890,6 +1127,11 @@ export default function AdminDashboardPage() {
   );
 
   const pendingApprovals = propertyCounts.PENDING_VERIFICATION ?? stats?.pendingApprovals ?? 0;
+  const pendingOwnerKyc =
+    kycSummary?.pendingOwners ?? kycOwners.filter((o) => !o.isKycVerified).length;
+  const pendingTenantKyc =
+    kycSummary?.pendingTenants ?? kycTenants.filter((t) => !t.isKycVerified).length;
+  const pendingUsersCount = usersList.filter((u) => getUserLifecycleStatus(u).isPendingApproval).length;
   const overdueRents = rentSchedules.filter((rent) => rent.status === "OVERDUE" || rent.status === "DUE");
   const failedPayments = paymentsList.filter((payment) => payment.status === "FAILED");
   const todayVisits = visitsList.filter((visit) => {
@@ -900,7 +1142,12 @@ export default function AdminDashboardPage() {
   });
 
   const alertCount =
-    pendingApprovals + (ticketCounts.OPEN || 0) + overdueRents.length + failedPayments.length;
+    pendingApprovals +
+    pendingTenantKyc +
+    pendingOwnerKyc +
+    (ticketCounts.OPEN || 0) +
+    overdueRents.length +
+    failedPayments.length;
 
   const revenue = stats?.totalRevenue ?? analytics?.totals?.revenue ?? 0;
   const occupancy = stats?.occupancyRate ?? 0;
@@ -1068,6 +1315,30 @@ export default function AdminDashboardPage() {
 
   const renderDashboard = () => {
     const actionItems = [
+      {
+        label: "Tenants awaiting KYC & activation",
+        value: pendingTenantKyc,
+        tab: "kyc" as TabId,
+        icon: UserCheck,
+        tone: "rose" as Tone,
+        onClick: () => {
+          setKycTypeFilter("TENANT");
+          setKycStatusFilter("PENDING");
+          changeTab("kyc");
+        },
+      },
+      {
+        label: "Owners awaiting KYC & activation",
+        value: pendingOwnerKyc,
+        tab: "kyc" as TabId,
+        icon: ShieldCheck,
+        tone: "amber" as Tone,
+        onClick: () => {
+          setKycTypeFilter("OWNER");
+          setKycStatusFilter("PENDING");
+          changeTab("kyc");
+        },
+      },
       {
         label: "Properties awaiting verification",
         value: pendingApprovals,
@@ -1317,7 +1588,7 @@ export default function AdminDashboardPage() {
                     <button
                       key={item.label}
                       type="button"
-                      onClick={() => changeTab(item.tab)}
+                      onClick={() => (item.onClick ? item.onClick() : changeTab(item.tab))}
                       className="group flex w-full items-center gap-3 px-5 py-3.5 text-left transition-colors hover:bg-white/[0.03]"
                     >
                       <span className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-400">
@@ -1335,7 +1606,9 @@ export default function AdminDashboardPage() {
               <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-600">Operational snapshot</p>
               <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px]">
                 {[
-                  { label: "Approvals", value: pendingApprovals },
+                  { label: "Tenant KYC", value: pendingTenantKyc },
+                  { label: "Owner KYC", value: pendingOwnerKyc },
+                  { label: "Property queue", value: pendingApprovals },
                   { label: "Open tickets", value: ticketCounts.OPEN || 0 },
                   { label: "Rent follow-ups", value: overdueRents.length },
                   { label: "Visits today", value: todayVisits.length },
@@ -1349,17 +1622,25 @@ export default function AdminDashboardPage() {
             </div>
             <div className="border-t border-white/[0.07] p-3">
               <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKycTypeFilter("TENANT");
+                    setKycStatusFilter("PENDING");
+                    changeTab("kyc");
+                  }}
+                  className={GHOST_BTN}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" /> Approve KYC
+                </button>
+                <button type="button" onClick={() => openCreateUserModal("CUSTOMER_TENANT")} className={GHOST_BTN}>
+                  <UserPlus className="h-3.5 w-3.5" /> Create user
+                </button>
                 <button type="button" onClick={() => changeTab("properties")} className={GHOST_BTN}>
-                  <Building2 className="h-3.5 w-3.5" /> Verify
+                  <Building2 className="h-3.5 w-3.5" /> Properties
                 </button>
                 <button type="button" onClick={() => changeTab("support")} className={GHOST_BTN}>
                   <LifeBuoy className="h-3.5 w-3.5" /> Support
-                </button>
-                <button type="button" onClick={() => changeTab("notifications")} className={GHOST_BTN}>
-                  <Zap className="h-3.5 w-3.5" /> Automate
-                </button>
-                <button type="button" onClick={() => changeTab("audit")} className={GHOST_BTN}>
-                  <ShieldAlert className="h-3.5 w-3.5" /> Audit
                 </button>
               </div>
             </div>
@@ -1437,11 +1718,16 @@ export default function AdminDashboardPage() {
     <div className="space-y-4">
       <SectionHeader
         title="User directory"
-        description="Manage access, review KYC signals and keep the marketplace safe."
+        description="Manage access, approve pending registrations, create accounts on behalf of applicants, and keep the marketplace safe."
         actions={
-          <button type="button" onClick={exportUsers} className={SECONDARY_BTN} disabled={!filteredUsers.length}>
-            <Download className="h-3.5 w-3.5" /> Export CSV
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => openCreateUserModal("CUSTOMER_TENANT")} className={PRIMARY_BTN}>
+              <UserPlus className="h-3.5 w-3.5" /> Create User
+            </button>
+            <button type="button" onClick={exportUsers} className={SECONDARY_BTN} disabled={!filteredUsers.length}>
+              <Download className="h-3.5 w-3.5" /> Export CSV
+            </button>
+          </div>
         }
       />
 
@@ -1474,8 +1760,9 @@ export default function AdminDashboardPage() {
           <div className="flex flex-col gap-2 sm:flex-row">
             <select value={userStatus} onChange={(event) => setUserStatus(event.target.value)} className={SELECT} aria-label="Filter by status">
               <option value="ALL">All statuses</option>
+              <option value="PENDING">Pending Approval ({pendingUsersCount})</option>
               <option value="ACTIVE">Active</option>
-              <option value="SUSPENDED">Suspended</option>
+              <option value="SUSPENDED">Suspended / Rejected</option>
             </select>
             <SearchField
               value={userSearch}
@@ -1500,7 +1787,7 @@ export default function AdminDashboardPage() {
         />
       ) : (
         <div className={cn(PANEL, "overflow-hidden")}>
-          <div className="hidden grid-cols-[minmax(0,2.2fr)_1fr_1fr_0.8fr_0.8fr_auto] items-center gap-3 border-b border-white/[0.07] px-5 py-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500 lg:grid">
+          <div className="hidden grid-cols-[minmax(0,2.2fr)_1fr_1fr_0.9fr_0.9fr_auto] items-center gap-3 border-b border-white/[0.07] px-5 py-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500 lg:grid">
             <span>User</span>
             <span>Role</span>
             <span>Contact</span>
@@ -1511,10 +1798,12 @@ export default function AdminDashboardPage() {
           <div className="divide-y divide-white/[0.06]">
             {filteredUsers.map((user) => {
               const kyc = user.ownerProfile?.isKycVerified || user.tenantProfile?.isKycVerified;
+              const hasDoc = Boolean(user.tenantProfile?.idProofNumber || user.ownerProfile?.panNumber);
+              const lifecycle = getUserLifecycleStatus(user);
               return (
                 <div
                   key={user.id}
-                  className="grid grid-cols-1 gap-3 px-4 py-3.5 transition-colors hover:bg-white/[0.02] sm:px-5 lg:grid-cols-[minmax(0,2.2fr)_1fr_1fr_0.8fr_0.8fr_auto] lg:items-center"
+                  className="grid grid-cols-1 gap-3 px-4 py-3.5 transition-colors hover:bg-white/[0.02] sm:px-5 lg:grid-cols-[minmax(0,2.2fr)_1fr_1fr_0.9fr_0.9fr_auto] lg:items-center"
                 >
                   <button type="button" onClick={() => setUserDetail(user)} className="flex min-w-0 items-center gap-3 text-left">
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-gradient-to-br from-rose-500/20 to-violet-500/10 text-[11px] font-semibold text-rose-200">
@@ -1536,13 +1825,15 @@ export default function AdminDashboardPage() {
                       <Badge tone="emerald">
                         <ShieldCheck className="h-3 w-3" /> Verified
                       </Badge>
+                    ) : hasDoc ? (
+                      <Badge tone="amber">Submitted</Badge>
                     ) : (
                       <span className="text-[11px] text-slate-600">Not provided</span>
                     )}
                   </span>
                   <span>
-                    <Badge tone={user.isActive ? "emerald" : "rose"} dot>
-                      {user.isActive ? "Active" : "Suspended"}
+                    <Badge tone={lifecycle.tone} dot>
+                      {lifecycle.label}
                     </Badge>
                   </span>
                   <div className="flex justify-start lg:justify-end">
@@ -1550,14 +1841,16 @@ export default function AdminDashboardPage() {
                       type="button"
                       onClick={() => requestToggleUser(user)}
                       className={cn(
-                        "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors",
+                        "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors cursor-pointer",
                         user.isActive
                           ? "border-rose-500/20 bg-rose-500/5 text-rose-300 hover:bg-rose-500/10"
+                          : lifecycle.isPendingApproval
+                          ? "border-emerald-500/30 bg-emerald-600/20 text-emerald-200 hover:bg-emerald-600/30"
                           : "border-emerald-500/20 bg-emerald-500/5 text-emerald-300 hover:bg-emerald-500/10"
                       )}
                     >
                       {user.isActive ? <Ban className="h-3 w-3" /> : <UserCheck className="h-3 w-3" />}
-                      {user.isActive ? "Suspend" : "Activate"}
+                      {user.isActive ? "Suspend" : lifecycle.isPendingApproval ? "Approve & Activate" : "Activate"}
                     </button>
                   </div>
                 </div>
@@ -1613,15 +1906,24 @@ export default function AdminDashboardPage() {
           title="KYC Verification Portal"
           description="Admin clearance for PG Owners (to list properties) and Tenants / Residents (before stay allocation). All documents and financial identifiers require verification."
           actions={
-            <button
-              type="button"
-              onClick={() => loadAdminData({ silent: true })}
-              className={SECONDARY_BTN}
-              disabled={refreshing}
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
-              Refresh
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openCreateUserModal("CUSTOMER_TENANT")}
+                className={PRIMARY_BTN}
+              >
+                <UserPlus className="h-3.5 w-3.5" /> Create User
+              </button>
+              <button
+                type="button"
+                onClick={() => loadAdminData({ silent: true })}
+                className={SECONDARY_BTN}
+                disabled={refreshing}
+              >
+                <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
+                Refresh
+              </button>
+            </div>
           }
         />
 
@@ -2022,7 +2324,7 @@ export default function AdminDashboardPage() {
                       </button>
                     </div>
 
-                    {/* Tenant ID and Stay Details */}
+                    {/* Tenant ID, Address & Personal Details */}
                     <div className="mt-3.5 grid grid-cols-2 gap-2 rounded-xl border border-white/[0.06] bg-black/20 p-2.5 text-[11px]">
                       <div>
                         <span className="text-slate-500">ID Proof Type:</span>
@@ -2037,9 +2339,27 @@ export default function AdminDashboardPage() {
                         </div>
                       </div>
                       <div>
-                        <span className="text-slate-500">Emergency Contact:</span>
-                        <div className="font-medium text-slate-200">
-                          {tenant.emergencyContact || "Not provided"}
+                        <span className="text-slate-500">Occupation & Org:</span>
+                        <div className="font-medium text-slate-200 truncate">
+                          {tenant.occupation ? titleCase(tenant.occupation) : "—"}
+                          {tenant.organizationName ? ` · ${tenant.organizationName}` : ""}
+                        </div>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Permanent City / PIN:</span>
+                        <div className="font-medium text-slate-200 truncate">
+                          {tenant.city
+                            ? `${tenant.city}${tenant.state ? `, ${tenant.state}` : ""}${tenant.pincode ? ` (${tenant.pincode})` : ""}`
+                            : "Not provided"}
+                        </div>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Emergency Guardian:</span>
+                        <div className="font-medium text-slate-200 truncate">
+                          {tenant.emergencyContactName
+                            ? `${tenant.emergencyContactName}${tenant.emergencyRelation ? ` (${tenant.emergencyRelation})` : ""}`
+                            : ""}
+                          {tenant.emergencyContact ? ` ${tenant.emergencyContact}` : (!tenant.emergencyContactName ? "Not provided" : "")}
                         </div>
                       </div>
                       <div>
@@ -2594,7 +2914,7 @@ export default function AdminDashboardPage() {
                 <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 space-y-3 text-[11px]">
                   <h4 className="font-bold text-xs uppercase tracking-wider text-slate-300 flex items-center gap-1.5 border-b border-white/[0.06] pb-2">
                     <ShieldCheck className="h-3.5 w-3.5 text-rose-400" />
-                    <span>Government ID Verification & Emergency Contact</span>
+                    <span>Complete Resident Profile, Permanent Address &amp; KYC</span>
                   </h4>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -2607,27 +2927,83 @@ export default function AdminDashboardPage() {
                       <div className="font-mono font-bold text-white text-xs">{kycDetailModal.idProofNumber || "Pending"}</div>
                     </div>
                     <div>
-                      <span className="text-slate-500">Emergency Contact:</span>
-                      <div className="font-semibold text-white">{kycDetailModal.emergencyContact || "Not provided"}</div>
+                      <span className="text-slate-500">Date of Birth / Gender:</span>
+                      <div className="font-semibold text-white">
+                        {kycDetailModal.dateOfBirth ? formatDate(kycDetailModal.dateOfBirth) : "—"} · {kycDetailModal.gender ? titleCase(kycDetailModal.gender) : "—"}
+                      </div>
                     </div>
                     <div>
-                      <span className="text-slate-500">Stay Assignment:</span>
-                      <div className="font-semibold text-white">{kycDetailModal.currentBed || "Not yet allocated"} {kycDetailModal.propertyName ? `(${kycDetailModal.propertyName})` : ""}</div>
+                      <span className="text-slate-500">Occupation &amp; Organization:</span>
+                      <div className="font-semibold text-white">
+                        {kycDetailModal.occupation ? titleCase(kycDetailModal.occupation) : "—"}
+                        {kycDetailModal.organizationName ? ` · ${kycDetailModal.organizationName}` : ""}
+                      </div>
+                    </div>
+                    <div className="col-span-2">
+                      <span className="text-slate-500">Permanent Residential Address:</span>
+                      <div className="font-semibold text-white">
+                        {[
+                          kycDetailModal.addressLine1,
+                          kycDetailModal.addressLine2,
+                          kycDetailModal.city,
+                          kycDetailModal.state,
+                          kycDetailModal.pincode,
+                        ]
+                          .filter(Boolean)
+                          .join(", ") || "Not provided"}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Emergency Guardian Contact:</span>
+                      <div className="font-semibold text-white">
+                        {kycDetailModal.emergencyContactName
+                          ? `${kycDetailModal.emergencyContactName}${kycDetailModal.emergencyRelation ? ` (${kycDetailModal.emergencyRelation})` : ""} · `
+                          : ""}
+                        {kycDetailModal.emergencyContact || "Not provided"}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Stay Preferences / Allocation:</span>
+                      <div className="font-semibold text-white">
+                        {kycDetailModal.currentBed
+                          ? `${kycDetailModal.currentBed}${kycDetailModal.propertyName ? ` (${kycDetailModal.propertyName})` : ""}`
+                          : [
+                              kycDetailModal.foodPreference ? `Diet: ${titleCase(kycDetailModal.foodPreference)}` : null,
+                              kycDetailModal.preferredMoveInDate ? `Move-in: ${formatDate(kycDetailModal.preferredMoveInDate)}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "Not yet allocated"}
+                      </div>
                     </div>
                   </div>
 
-                  {(kycDetailModal.kycDocUrl || kycDetailModal.idProofDocumentUrl) && (
-                    <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between">
-                      <span className="text-slate-400">Submitted ID Proof Document:</span>
-                      <a
-                        href={kycDetailModal.kycDocUrl || kycDetailModal.idProofDocumentUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-600/20 text-blue-300 border border-blue-500/30 hover:bg-blue-600/30 transition-colors font-medium text-xs"
-                      >
-                        <span>View ID Document</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
+                  {(kycDetailModal.kycDocUrl || kycDetailModal.idProofDocumentUrl || kycDetailModal.photoUrl) && (
+                    <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-slate-400">Submitted Resident Proofs:</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {kycDetailModal.photoUrl && (
+                          <a
+                            href={kycDetailModal.photoUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/30 transition-colors font-medium text-xs"
+                          >
+                            <span>View Photo</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        {(kycDetailModal.kycDocUrl || kycDetailModal.idProofDocumentUrl) && (
+                          <a
+                            href={kycDetailModal.kycDocUrl || kycDetailModal.idProofDocumentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-600/20 text-blue-300 border border-blue-500/30 hover:bg-blue-600/30 transition-colors font-medium text-xs"
+                          >
+                            <span>View ID Document</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -4057,6 +4433,20 @@ export default function AdminDashboardPage() {
                     </div>
                     <div className="divide-y divide-white/[0.06]">
                       {[
+                        {
+                          label: "Tenants awaiting KYC approval",
+                          value: pendingTenantKyc,
+                          tab: "kyc" as TabId,
+                          icon: UserCheck,
+                          onSelect: () => { setKycTypeFilter("TENANT"); setKycStatusFilter("PENDING"); changeTab("kyc"); },
+                        },
+                        {
+                          label: "Owners awaiting KYC approval",
+                          value: pendingOwnerKyc,
+                          tab: "kyc" as TabId,
+                          icon: ShieldCheck,
+                          onSelect: () => { setKycTypeFilter("OWNER"); setKycStatusFilter("PENDING"); changeTab("kyc"); },
+                        },
                         { label: "Pending property approvals", value: pendingApprovals, tab: "properties" as TabId, icon: Building2 },
                         { label: "Open support tickets", value: ticketCounts.OPEN || 0, tab: "support" as TabId, icon: LifeBuoy },
                         { label: "Rent schedules due", value: overdueRents.length, tab: "payments" as TabId, icon: Clock },
@@ -4068,7 +4458,8 @@ export default function AdminDashboardPage() {
                             key={item.label}
                             type="button"
                             onClick={() => {
-                              changeTab(item.tab);
+                              if (item.onSelect) item.onSelect();
+                              else changeTab(item.tab);
                               setNotifOpen(false);
                             }}
                             className="flex w-full items-center gap-2.5 px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
@@ -4689,7 +5080,13 @@ export default function AdminDashboardPage() {
 
       {/* User detail */}
       <Modal open={Boolean(userDetail)} onClose={() => setUserDetail(null)} title="User profile" description="Account, role and KYC snapshot" size="md">
-        {userDetail && (
+        {userDetail && (() => {
+          const lifecycle = getUserLifecycleStatus(userDetail);
+          const tp = userDetail.tenantProfile;
+          const tenantAddr = [tp?.addressLine1, tp?.addressLine2, tp?.city, tp?.state, tp?.pincode]
+            .filter(Boolean)
+            .join(", ");
+          return (
           <div className="space-y-4">
             <div className="flex items-center gap-3">
               <span className="flex h-12 w-12 items-center justify-center rounded-full border border-white/10 bg-gradient-to-br from-rose-500/20 to-violet-500/10 text-sm font-semibold text-rose-200">
@@ -4699,7 +5096,7 @@ export default function AdminDashboardPage() {
                 <p className="text-sm font-semibold text-white">{userDetail.name}</p>
                 <p className="text-[11px] text-slate-500">{userDetail.email}</p>
                 <div className="mt-1 flex gap-1.5">
-                  <Badge tone={userDetail.isActive ? "emerald" : "rose"} dot>{userDetail.isActive ? "Active" : "Suspended"}</Badge>
+                  <Badge tone={lifecycle.tone} dot>{lifecycle.label}</Badge>
                   <Badge tone="slate">{titleCase(userDetail.role)}</Badge>
                 </div>
               </div>
@@ -4708,35 +5105,49 @@ export default function AdminDashboardPage() {
               {[
                 { label: "Phone", value: userDetail.phone || "Not provided" },
                 { label: "Joined", value: formatDate(userDetail.createdAt) },
-                { label: "KYC", value: userDetail.ownerProfile?.isKycVerified || userDetail.tenantProfile?.isKycVerified ? "Verified" : "Not verified" },
-                { label: "Company", value: userDetail.ownerProfile?.companyName || "—" },
-                { label: "Staff role", value: userDetail.staffProfile?.staffRole ? titleCase(userDetail.staffProfile.staffRole) : "—" },
-                { label: "Assigned property", value: userDetail.staffProfile?.property?.name || "—" },
-                { label: "Current bed", value: userDetail.tenantProfile?.currentBed ? `${userDetail.tenantProfile.currentBed.room?.roomNumber} · ${userDetail.tenantProfile.currentBed.bedNumber}` : "—" },
-                { label: "Current PG", value: userDetail.tenantProfile?.currentBed?.room?.property?.name || "—" },
+                { label: "KYC", value: userDetail.ownerProfile?.isKycVerified || tp?.isKycVerified ? "Verified" : tp?.idProofNumber || userDetail.ownerProfile?.panNumber ? "Pending Verification" : "Not submitted" },
+                { label: "Company / Organization", value: userDetail.ownerProfile?.companyName || (tp?.occupation ? `${titleCase(tp.occupation)}${tp.organizationName ? ` · ${tp.organizationName}` : ""}` : "—") },
+                { label: "ID Proof", value: tp?.idProofNumber ? `${tp.idProofType || "Govt ID"}: ${tp.idProofNumber}` : userDetail.ownerProfile?.panNumber ? `PAN: ${userDetail.ownerProfile.panNumber}` : "—" },
+                { label: "Emergency Guardian", value: tp?.emergencyContactName ? `${tp.emergencyContactName} (${tp.emergencyRelation || "Guardian"}) · ${tp.emergencyContact || ""}` : tp?.emergencyContact || "—" },
+                { label: "Permanent Address", value: tenantAddr || "—" },
+                { label: "Current Stay / Staff", value: tp?.currentBed ? `${tp.currentBed.room?.property?.name || "PG"} · Room ${tp.currentBed.room?.roomNumber} Bed ${tp.currentBed.bedNumber}` : userDetail.staffProfile?.staffRole ? `${titleCase(userDetail.staffProfile.staffRole)}${userDetail.staffProfile?.property?.name ? ` · ${userDetail.staffProfile.property.name}` : ""}` : "—" },
               ].map((item) => (
                 <div key={item.label} className="rounded-lg border border-white/[0.07] bg-white/[0.02] p-2.5">
                   <p className="text-[9px] uppercase tracking-wider text-slate-500">{item.label}</p>
-                  <p className="mt-0.5 text-[11px] text-slate-200">{item.value}</p>
+                  <p className="mt-0.5 text-[11px] text-slate-200 break-words">{item.value}</p>
                 </div>
               ))}
             </div>
+            {(tp?.idProofDocumentUrl || userDetail.ownerProfile?.kycDocUrl) && (
+              <div className="flex items-center justify-between rounded-lg border border-blue-500/20 bg-blue-500/5 px-3 py-2 text-[11px]">
+                <span className="text-slate-300">Uploaded KYC Document Proof</span>
+                <a
+                  href={tp?.idProofDocumentUrl || userDetail.ownerProfile?.kycDocUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-blue-300 hover:underline"
+                >
+                  Open Document <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            )}
             <div className="flex justify-end gap-2 border-t border-white/[0.07] pt-3">
               <button type="button" onClick={() => setUserDetail(null)} className={SECONDARY_BTN}>Close</button>
               <button
                 type="button"
                 onClick={() => { setUserDetail(null); requestToggleUser(userDetail); }}
                 className={cn(
-                  "inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium",
+                  "inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium cursor-pointer",
                   userDetail.isActive ? "border border-rose-500/20 bg-rose-500/10 text-rose-300" : "bg-emerald-600 text-white"
                 )}
               >
                 {userDetail.isActive ? <Ban className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
-                {userDetail.isActive ? "Suspend user" : "Reactivate user"}
+                {userDetail.isActive ? "Suspend user" : lifecycle.isPendingApproval ? "Approve KYC & Activate" : "Reactivate user"}
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
       </Modal>
 
       {/* Ticket modal */}
@@ -4833,6 +5244,558 @@ export default function AdminDashboardPage() {
         <p className="text-[12px] leading-relaxed text-slate-400">
           This action is recorded in the audit trail with your administrator identity.
         </p>
+      </Modal>
+
+      {/* Admin Create User on Behalf of Applicant Modal */}
+      <Modal
+        open={createUserModalOpen}
+        onClose={() => {
+          if (!creatingUser) setCreateUserModalOpen(false);
+        }}
+        title="Create User on Behalf of Applicant"
+        description="Fill complete profile, residential address, KYC, or staff access details directly from the Admin Console."
+        size="xl"
+      >
+        <form onSubmit={handleCreateUserSubmit} className="space-y-4 text-[12px]">
+          {createUserError && (
+            <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-rose-300">
+              <CircleAlert className="h-4 w-4 shrink-0" />
+              <span>{createUserError}</span>
+            </div>
+          )}
+
+          {/* Account Role Selector */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(
+              [
+                { value: "CUSTOMER_TENANT", label: "Tenant / Resident" },
+                { value: "PG_OWNER", label: "PG Owner" },
+                { value: "PG_STAFF", label: "PG Staff" },
+                { value: "SUPER_ADMIN", label: "Super Admin" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() =>
+                  setCreateUserForm((prev) => ({
+                    ...prev,
+                    role: opt.value,
+                    ownerId: opt.value === "PG_STAFF" ? prev.ownerId || kycOwners[0]?.profileId || "" : prev.ownerId,
+                  }))
+                }
+                className={cn(
+                  "rounded-xl border px-3 py-2 text-left text-[11px] font-semibold transition-colors cursor-pointer",
+                  createUserForm.role === opt.value
+                    ? "border-rose-500/50 bg-rose-500/15 text-white"
+                    : "border-white/10 bg-[#111113] text-slate-400 hover:text-white"
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Core Credentials */}
+          <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+            <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Account Credentials
+            </h4>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-300">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={createUserForm.name}
+                  onChange={(e) => setCreateUserForm((p) => ({ ...p, name: e.target.value }))}
+                  placeholder="e.g. Ananya Nair"
+                  className={INPUT}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-300">Email Address *</label>
+                <input
+                  type="email"
+                  required
+                  value={createUserForm.email}
+                  onChange={(e) => setCreateUserForm((p) => ({ ...p, email: e.target.value }))}
+                  placeholder="ananya@example.com"
+                  className={INPUT}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-300">
+                  Mobile Number {createUserForm.role === "CUSTOMER_TENANT" ? "*" : ""}
+                </label>
+                <input
+                  type="tel"
+                  required={createUserForm.role === "CUSTOMER_TENANT"}
+                  value={createUserForm.phone}
+                  onChange={(e) => setCreateUserForm((p) => ({ ...p, phone: e.target.value }))}
+                  placeholder="+91 98765 43210"
+                  className={INPUT}
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-[11px] text-slate-300">Password (Min 8 chars) *</label>
+                  <button
+                    type="button"
+                    onClick={generateTempPassword}
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-400 hover:text-rose-300 cursor-pointer"
+                  >
+                    <KeyRound className="h-3 w-3" /> Generate
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  minLength={8}
+                  value={createUserForm.password}
+                  onChange={(e) => setCreateUserForm((p) => ({ ...p, password: e.target.value }))}
+                  placeholder="Stay@2026xxxx"
+                  className={cn(INPUT, "font-mono")}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* CUSTOMER_TENANT FULL ONBOARDING FORM */}
+          {createUserForm.role === "CUSTOMER_TENANT" && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+                <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Personal Profile &amp; Occupation
+                </h4>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Date of Birth</label>
+                    <input
+                      type="date"
+                      value={createUserForm.dateOfBirth}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, dateOfBirth: e.target.value }))}
+                      className={INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Gender</label>
+                    <select
+                      value={createUserForm.gender}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, gender: e.target.value as any }))}
+                      className={cn(INPUT)}
+                    >
+                      <option value="MALE">Male</option>
+                      <option value="FEMALE">Female</option>
+                      <option value="OTHER">Other</option>
+                      <option value="PREFER_NOT_TO_SAY">Prefer not to say</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Occupation</label>
+                    <select
+                      value={createUserForm.occupation}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, occupation: e.target.value as any }))}
+                      className={cn(INPUT)}
+                    >
+                      <option value="WORKING_PROFESSIONAL">Working Professional</option>
+                      <option value="STUDENT">College Student</option>
+                      <option value="SELF_EMPLOYED">Self-Employed</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">College / Company</label>
+                    <input
+                      type="text"
+                      value={createUserForm.organizationName}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, organizationName: e.target.value }))}
+                      placeholder="Organization name"
+                      className={INPUT}
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Dietary Preference</label>
+                    <select
+                      value={createUserForm.foodPreference}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, foodPreference: e.target.value as any }))}
+                      className={cn(INPUT)}
+                    >
+                      <option value="FLEXIBLE">Flexible (All Meals)</option>
+                      <option value="VEG">Vegetarian</option>
+                      <option value="NON_VEG">Non-Vegetarian</option>
+                      <option value="EGGETARIAN">Eggetarian</option>
+                      <option value="JAIN">Jain</option>
+                      <option value="VEGAN">Vegan</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Expected Move-In Date</label>
+                    <input
+                      type="date"
+                      value={createUserForm.preferredMoveInDate}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, preferredMoveInDate: e.target.value }))}
+                      className={INPUT}
+                    />
+                  </div>
+                </div>
+                <DocumentUploader
+                  theme="dark"
+                  label="Resident Profile Photo (Optional)"
+                  accept="image/png,image/jpeg,image/webp,image/heic"
+                  value={createUserForm.photoUrl}
+                  onChange={(url) => setCreateUserForm((p) => ({ ...p, photoUrl: url }))}
+                  purpose="PROFILE"
+                />
+              </div>
+
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+                <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Permanent Address &amp; Guardian Contact
+                </h4>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">House / Street Address</label>
+                    <input
+                      type="text"
+                      value={createUserForm.addressLine1}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, addressLine1: e.target.value }))}
+                      placeholder="Flat / House No., Street"
+                      className={INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Area / Landmark</label>
+                    <input
+                      type="text"
+                      value={createUserForm.addressLine2}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, addressLine2: e.target.value }))}
+                      placeholder="Locality / Sector"
+                      className={INPUT}
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">City</label>
+                    <input
+                      type="text"
+                      value={createUserForm.city}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, city: e.target.value }))}
+                      placeholder="City"
+                      className={INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">State</label>
+                    <select
+                      value={createUserForm.state}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, state: e.target.value }))}
+                      className={cn(INPUT)}
+                    >
+                      <option value="">Select state</option>
+                      {ADMIN_INDIAN_STATES.map((st) => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">PIN Code</label>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={createUserForm.pincode}
+                      onChange={(e) =>
+                        setCreateUserForm((p) => ({ ...p, pincode: e.target.value.replace(/\D/g, "").slice(0, 6) }))
+                      }
+                      placeholder="560034"
+                      className={cn(INPUT, "font-mono")}
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3 pt-1">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Guardian Name</label>
+                    <input
+                      type="text"
+                      value={createUserForm.emergencyContactName}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, emergencyContactName: e.target.value }))}
+                      placeholder="Parent / Guardian Name"
+                      className={INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Relationship</label>
+                    <select
+                      value={createUserForm.emergencyRelation}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, emergencyRelation: e.target.value }))}
+                      className={cn(INPUT)}
+                    >
+                      <option value="PARENT">Parent</option>
+                      <option value="GUARDIAN">Legal Guardian</option>
+                      <option value="SPOUSE">Spouse</option>
+                      <option value="SIBLING">Sibling</option>
+                      <option value="FRIEND">Friend / Local</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">Guardian Phone</label>
+                    <input
+                      type="tel"
+                      value={createUserForm.emergencyContact}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, emergencyContact: e.target.value }))}
+                      placeholder="+91 94371 11222"
+                      className={INPUT}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+                <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Government KYC Verification
+                </h4>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">ID Proof Type</label>
+                    <select
+                      value={createUserForm.idProofType}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, idProofType: e.target.value }))}
+                      className={cn(INPUT)}
+                    >
+                      <option value="Aadhaar Card">Aadhaar Card</option>
+                      <option value="PAN Card">PAN Card</option>
+                      <option value="Passport">Passport</option>
+                      <option value="Voter ID">Voter ID</option>
+                      <option value="Driving License">Driving License</option>
+                      <option value="College Student ID">College Student ID</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-300">ID Proof Number</label>
+                    <input
+                      type="text"
+                      value={createUserForm.idProofNumber}
+                      onChange={(e) => setCreateUserForm((p) => ({ ...p, idProofNumber: e.target.value }))}
+                      placeholder="Aadhaar / PAN / Passport number"
+                      className={cn(INPUT, "font-mono")}
+                    />
+                  </div>
+                </div>
+                <DocumentUploader
+                  theme="dark"
+                  label="Upload Government ID Document"
+                  value={createUserForm.idProofDocumentUrl}
+                  onChange={(url) => setCreateUserForm((p) => ({ ...p, idProofDocumentUrl: url }))}
+                  purpose="KYC"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* PG_OWNER FIELDS */}
+          {createUserForm.role === "PG_OWNER" && (
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+              <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                PG Owner Business &amp; Payout KYC
+              </h4>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">Company / PG Brand</label>
+                  <input
+                    type="text"
+                    value={createUserForm.companyName}
+                    onChange={(e) => setCreateUserForm((p) => ({ ...p, companyName: e.target.value }))}
+                    placeholder="Royal Coliving Pvt Ltd"
+                    className={INPUT}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">PAN Number</label>
+                  <input
+                    type="text"
+                    value={createUserForm.panNumber}
+                    onChange={(e) => setCreateUserForm((p) => ({ ...p, panNumber: e.target.value.toUpperCase() }))}
+                    placeholder="ABCDE1234F"
+                    className={cn(INPUT, "font-mono uppercase")}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">GSTIN (Optional)</label>
+                  <input
+                    type="text"
+                    value={createUserForm.gstNumber}
+                    onChange={(e) => setCreateUserForm((p) => ({ ...p, gstNumber: e.target.value.toUpperCase() }))}
+                    placeholder="29ABCDE1234F1Z5"
+                    className={cn(INPUT, "font-mono uppercase")}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">Bank Account Name</label>
+                  <input
+                    type="text"
+                    value={createUserForm.bankAccountName}
+                    onChange={(e) => setCreateUserForm((p) => ({ ...p, bankAccountName: e.target.value }))}
+                    placeholder="Account holder name"
+                    className={INPUT}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">Bank Account Number</label>
+                  <input
+                    type="text"
+                    value={createUserForm.bankAccountNumber}
+                    onChange={(e) => setCreateUserForm((p) => ({ ...p, bankAccountNumber: e.target.value }))}
+                    placeholder="Bank account number"
+                    className={cn(INPUT, "font-mono")}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">IFSC Code</label>
+                  <input
+                    type="text"
+                    value={createUserForm.bankIfscCode}
+                    onChange={(e) => setCreateUserForm((p) => ({ ...p, bankIfscCode: e.target.value.toUpperCase() }))}
+                    placeholder="HDFC0001234"
+                    className={cn(INPUT, "font-mono uppercase")}
+                  />
+                </div>
+              </div>
+              <DocumentUploader
+                theme="dark"
+                label="Upload Owner KYC Document"
+                value={createUserForm.kycDocUrl}
+                onChange={(url) => setCreateUserForm((p) => ({ ...p, kycDocUrl: url }))}
+                purpose="KYC"
+              />
+            </div>
+          )}
+
+          {/* PG_STAFF FIELDS */}
+          {createUserForm.role === "PG_STAFF" && (
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+              <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Staff Assignment &amp; Permissions
+              </h4>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">Supervising Owner *</label>
+                  <select
+                    required
+                    value={createUserForm.ownerId}
+                    onChange={(e) => setCreateUserForm((p) => ({ ...p, ownerId: e.target.value, propertyId: "" }))}
+                    className={cn(INPUT)}
+                  >
+                    <option value="">Select PG Owner</option>
+                    {kycOwners.map((o) => (
+                      <option key={o.profileId} value={o.profileId}>
+                        {o.name} ({o.companyName || o.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">Assigned Property (Optional)</label>
+                  <select
+                    value={createUserForm.propertyId}
+                    onChange={(e) => setCreateUserForm((p) => ({ ...p, propertyId: e.target.value }))}
+                    className={cn(INPUT)}
+                  >
+                    <option value="">All Owner Properties</option>
+                    {properties
+                      .filter((prop) => !createUserForm.ownerId || prop.ownerId === createUserForm.ownerId)
+                      .map((prop) => (
+                        <option key={prop.id} value={prop.id}>
+                          {prop.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-300">Staff Role</label>
+                  <select
+                    value={createUserForm.staffRole}
+                    onChange={(e) => {
+                      const nextRole = e.target.value as StaffRole;
+                      setCreateUserForm((p) => ({
+                        ...p,
+                        staffRole: nextRole,
+                        permissions: [...(STAFF_ROLE_PERMISSIONS[nextRole] || [])],
+                      }));
+                    }}
+                    className={cn(INPUT)}
+                  >
+                    <option value="PROPERTY_MANAGER">Property Manager</option>
+                    <option value="RECEPTIONIST">Receptionist</option>
+                    <option value="ACCOUNTANT">Accountant</option>
+                    <option value="MAINTENANCE_STAFF">Maintenance Staff</option>
+                    <option value="CUSTOM">Custom Role</option>
+                  </select>
+                </div>
+              </div>
+              <p className="text-[10px] text-slate-500">
+                Assigned Permissions: {createUserForm.permissions.join(", ") || "Basic access"}
+              </p>
+            </div>
+          )}
+
+          {/* Activation & Notification Switches */}
+          <div className="grid gap-2 sm:grid-cols-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-[11px]">
+            <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+              <input
+                type="checkbox"
+                checked={createUserForm.activateImmediately}
+                onChange={(e) =>
+                  setCreateUserForm((p) => ({
+                    ...p,
+                    activateImmediately: e.target.checked,
+                    verifyKycImmediately: e.target.checked ? p.verifyKycImmediately : false,
+                  }))
+                }
+                className="h-4 w-4 rounded border-white/20 bg-black text-rose-600"
+              />
+              <span>Activate account immediately</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+              <input
+                type="checkbox"
+                disabled={!createUserForm.activateImmediately}
+                checked={createUserForm.verifyKycImmediately}
+                onChange={(e) => setCreateUserForm((p) => ({ ...p, verifyKycImmediately: e.target.checked }))}
+                className="h-4 w-4 rounded border-white/20 bg-black text-rose-600 disabled:opacity-40"
+              />
+              <span>Mark KYC verified immediately</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+              <input
+                type="checkbox"
+                disabled={!createUserForm.activateImmediately}
+                checked={createUserForm.sendCredentialsEmail}
+                onChange={(e) => setCreateUserForm((p) => ({ ...p, sendCredentialsEmail: e.target.checked }))}
+                className="h-4 w-4 rounded border-white/20 bg-black text-rose-600 disabled:opacity-40"
+              />
+              <span>Email login credentials</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-white/[0.07] pt-3">
+            <button
+              type="button"
+              disabled={creatingUser}
+              onClick={() => setCreateUserModalOpen(false)}
+              className={SECONDARY_BTN}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={creatingUser} className={PRIMARY_BTN}>
+              {creatingUser ? <Spinner /> : <UserPlus className="h-3.5 w-3.5" />}
+              <span>{creatingUser ? "Creating User..." : "Create User"}</span>
+            </button>
+          </div>
+        </form>
       </Modal>
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />

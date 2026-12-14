@@ -22,6 +22,21 @@ export async function GET(req: NextRequest) {
     const result: any = { owners: [], tenants: [] };
 
     if (type === "ALL" || type === "OWNER") {
+      // Backfill OwnerProfile for any pending PG_OWNER users missing a profile row
+      const missingOwners = await prisma.user.findMany({
+        where: { role: Role.PG_OWNER, ownerProfile: null },
+        select: { id: true, name: true },
+      });
+      for (const mo of missingOwners) {
+        await prisma.ownerProfile.create({
+          data: {
+            userId: mo.id,
+            companyName: `${mo.name}'s Living`,
+            isKycVerified: false,
+          },
+        }).catch(() => {});
+      }
+
       const ownerWhere: any = {};
       if (isVerifiedFilter !== undefined) ownerWhere.isKycVerified = isVerifiedFilter;
 
@@ -147,6 +162,21 @@ export async function GET(req: NextRequest) {
     }
 
     if (type === "ALL" || type === "TENANT") {
+      // Ensure every registered CUSTOMER_TENANT user (especially pending signups) appears in KYC queue
+      const missingTenants = await prisma.user.findMany({
+        where: { role: Role.CUSTOMER_TENANT, tenantProfile: null, isActive: false },
+        select: { id: true },
+      });
+      for (const mt of missingTenants) {
+        await prisma.tenantProfile.create({
+          data: {
+            userId: mt.id,
+            isKycVerified: false,
+            kycStatus: "PENDING",
+          },
+        }).catch(() => {});
+      }
+
       const tenantWhere: any = {};
       if (isVerifiedFilter !== undefined) tenantWhere.isKycVerified = isVerifiedFilter;
 
@@ -208,11 +238,28 @@ export async function GET(req: NextRequest) {
           email: t.user.email,
           phone: t.user.phone,
           isActive: t.user.isActive,
+          dateOfBirth: t.dateOfBirth,
+          gender: t.gender,
+          occupation: t.occupation,
+          organizationName: t.organizationName,
+          emergencyContactName: t.emergencyContactName,
+          emergencyRelation: t.emergencyRelation,
+          emergencyContact: t.emergencyContact,
+          addressLine1: t.addressLine1,
+          addressLine2: t.addressLine2,
+          city: t.city,
+          state: t.state,
+          pincode: t.pincode,
+          foodPreference: t.foodPreference,
+          preferredMoveInDate: t.preferredMoveInDate,
+          photoUrl: t.photoUrl,
           idProofType: t.idProofType,
           idProofNumber: t.idProofNumber,
           idProofDocumentUrl: t.idProofDocumentUrl,
           kycDocUrl: t.idProofDocumentUrl,
-          emergencyContact: t.emergencyContact,
+          kycStatus: t.kycStatus,
+          tcAcceptedAt: t.tcAcceptedAt,
+          tcVersion: t.tcVersion,
           isKycVerified: t.isKycVerified,
           rejectionReason: t.rejectionReason,
           currentBed: activeBed
@@ -301,6 +348,7 @@ export async function PATCH(req: NextRequest) {
           where: { id: existing.userId },
           data: {
             isActive: isApproved,
+            ...(isApproved ? { emailVerified: new Date() } : {}),
           },
         });
 
@@ -356,6 +404,7 @@ export async function PATCH(req: NextRequest) {
           where: { id: existing.userId },
           data: {
             isActive: isApproved,
+            ...(isApproved ? { emailVerified: new Date() } : {}),
           },
         });
       });
@@ -366,35 +415,42 @@ export async function PATCH(req: NextRequest) {
     const loginUrl = `${baseUrl}/login`;
 
     // Send email with login details upon approval or rejection
+    let emailSent = false;
     if (targetUser?.email) {
-      if (isApproved) {
-        const emailHtml = getAccountApprovalTemplate({
-          userName: targetUser.name,
-          userEmail: targetUser.email,
-          role: targetUser.role,
-          loginUrl,
-          propertyName,
-        });
+      try {
+        if (isApproved) {
+          const emailHtml = getAccountApprovalTemplate({
+            userName: targetUser.name,
+            userEmail: targetUser.email,
+            role: targetUser.role,
+            loginUrl,
+            propertyName,
+          });
 
-        await sendEmail({
-          to: targetUser.email,
-          subject: "🎉 Your StaySphere Account has been Approved! Login Details Inside",
-          html: emailHtml,
-          template: "ACCOUNT_APPROVAL",
-        });
-      } else {
-        const rejectionHtml = getAccountRejectionTemplate({
-          userName: targetUser.name,
-          userEmail: targetUser.email,
-          rejectionReason: rejectionReason || "Documents require revision",
-        });
+          await sendEmail({
+            to: targetUser.email,
+            subject: "🎉 Your StaySphere Account has been Approved! Login Details Inside",
+            html: emailHtml,
+            template: "ACCOUNT_APPROVAL",
+          });
+          emailSent = true;
+        } else {
+          const rejectionHtml = getAccountRejectionTemplate({
+            userName: targetUser.name,
+            userEmail: targetUser.email,
+            rejectionReason: rejectionReason || "Documents require revision",
+          });
 
-        await sendEmail({
-          to: targetUser.email,
-          subject: "StaySphere Account Verification Notice",
-          html: rejectionHtml,
-          template: "ACCOUNT_REJECTION",
-        });
+          await sendEmail({
+            to: targetUser.email,
+            subject: "StaySphere Account Verification Notice",
+            html: rejectionHtml,
+            template: "ACCOUNT_REJECTION",
+          });
+          emailSent = true;
+        }
+      } catch (emailErr) {
+        console.warn("Admin KYC email notification skipped:", emailErr);
       }
     }
 
@@ -439,8 +495,9 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      emailSent,
       message: isApproved
-        ? `${profileType} approved successfully! User account activated and login details sent to ${targetUser?.email}.`
+        ? `${profileType} approved successfully! User account activated${emailSent ? ` and login details sent to ${targetUser?.email}` : ""}.`
         : `${profileType} rejected. Notification sent to ${targetUser?.email}.`,
     });
   } catch (error) {

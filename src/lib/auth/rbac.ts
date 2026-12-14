@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { Role } from "@/lib/constants";
 import { getServerSession, JWTPayload } from "./jwt";
 import { NextRequest, NextResponse } from "next/server";
-import prisma from "@/lib/db/prisma";
+import prisma, { getDbFailoverStatus, isDatabaseConnectivityError } from "@/lib/db/prisma";
 
 export async function requireAuth(
   allowedRoles?: Role[],
@@ -21,28 +21,62 @@ export async function requireAuth(
 
   // Re-verify account active status & live role from DB so suspended/demoted
   // accounts lose access immediately instead of waiting for 7-day JWT expiry.
-  const dbUser = await prisma.user.findUnique({
-    where: { id: session.userId },
-    select: {
-      id: true,
-      role: true,
-      isActive: true,
-      email: true,
-      name: true,
-      ownerProfile: { select: { id: true } },
-      staffProfile: {
-        select: {
-          isActive: true,
-          ownerId: true,
-          propertyId: true,
-          staffRole: true,
-          permissions: true,
-        },
+  // When running in degraded secondary failover mode, tolerate un-replicated rows
+  // cleanly so signed JWT sessions aren't evicted due to replica lag.
+  const userSelect = {
+    id: true,
+    role: true,
+    isActive: true,
+    email: true,
+    name: true,
+    ownerProfile: { select: { id: true } },
+    staffProfile: {
+      select: {
+        isActive: true,
+        ownerId: true,
+        propertyId: true,
+        staffRole: true,
+        permissions: true,
       },
     },
-  });
+  } as const;
 
-  if (!dbUser || !dbUser.isActive) {
+  let dbUser: any = null;
+  let dbLookupError = false;
+  try {
+    dbUser = await prisma.user.findUnique({
+      where: { id: session.userId },
+      select: userSelect,
+    });
+    if (!dbUser && session.email && getDbFailoverStatus().activeRole === "secondary") {
+      dbUser = await prisma.user.findUnique({
+        where: { email: session.email },
+        select: userSelect,
+      });
+    }
+  } catch (err) {
+    if (isDatabaseConnectivityError(err) || (err as any)?.status === 503) {
+      dbLookupError = true;
+    } else {
+      throw err;
+    }
+  }
+
+  const isDegradedRead = dbLookupError || getDbFailoverStatus().activeRole === "secondary";
+
+  if (!dbUser) {
+    if (isDegradedRead) {
+      // Allow verified JWT during transient DB outage or un-replicated secondary failover
+      dbUser = null;
+    } else {
+      return {
+        errorResponse: NextResponse.json(
+          { error: "Session invalid or account is deactivated." },
+          { status: 401 }
+        ),
+      };
+    }
+  } else if (!dbUser.isActive) {
     return {
       errorResponse: NextResponse.json(
         { error: "Session invalid or account is deactivated." },
@@ -51,10 +85,11 @@ export async function requireAuth(
     };
   }
 
-  const liveRole = dbUser.role as Role;
+  const liveRole = (dbUser?.role || session.role) as Role;
   let livePermissions: string[] = session.permissions || [];
   if (liveRole === Role.PG_STAFF) {
-    if (!dbUser.staffProfile || !dbUser.staffProfile.isActive) {
+    const hasStaffProfile = Boolean(dbUser?.staffProfile);
+    if (!hasStaffProfile && !isDegradedRead) {
       return {
         errorResponse: NextResponse.json(
           { error: "Forbidden: Staff account is inactive." },
@@ -62,21 +97,31 @@ export async function requireAuth(
         ),
       };
     }
-    try {
-      livePermissions = JSON.parse(dbUser.staffProfile.permissions || "[]");
-    } catch {
-      livePermissions = [];
+    if (hasStaffProfile && !dbUser.staffProfile.isActive) {
+      return {
+        errorResponse: NextResponse.json(
+          { error: "Forbidden: Staff account is inactive." },
+          { status: 403 }
+        ),
+      };
+    }
+    if (dbUser?.staffProfile?.permissions) {
+      try {
+        livePermissions = JSON.parse(dbUser.staffProfile.permissions || "[]");
+      } catch {
+        livePermissions = session.permissions || [];
+      }
     }
   }
 
   const effectiveUser: JWTPayload = {
-    userId: dbUser.id,
-    email: dbUser.email,
-    name: dbUser.name,
+    userId: dbUser?.id || session.userId,
+    email: dbUser?.email || session.email,
+    name: dbUser?.name || session.name,
     role: liveRole,
-    ownerId: dbUser.ownerProfile?.id || dbUser.staffProfile?.ownerId || undefined,
-    propertyId: dbUser.staffProfile?.propertyId || undefined,
-    staffRole: dbUser.staffProfile?.staffRole || undefined,
+    ownerId: dbUser?.ownerProfile?.id || dbUser?.staffProfile?.ownerId || session.ownerId,
+    propertyId: dbUser?.staffProfile?.propertyId || session.propertyId,
+    staffRole: dbUser?.staffProfile?.staffRole || session.staffRole,
     permissions: livePermissions,
   };
 

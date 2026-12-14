@@ -22,6 +22,9 @@ export async function GET() {
         openTickets,
         paymentsSummary,
         recentAuditLogs,
+        pendingOwnerKyc,
+        pendingTenantKyc,
+        pendingAccountApprovals,
       ] = await Promise.all([
         prisma.user.groupBy({ by: ["role"], _count: { id: true } }),
         prisma.pGProperty.groupBy({ by: ["verificationStatus"], _count: { id: true } }),
@@ -40,6 +43,9 @@ export async function GET() {
           orderBy: { createdAt: "desc" },
           include: { user: { select: { name: true, email: true } } },
         }),
+        prisma.ownerProfile.count({ where: { isKycVerified: false } }),
+        prisma.tenantProfile.count({ where: { isKycVerified: false } }),
+        prisma.user.count({ where: { isActive: false } }),
       ]);
 
       let totalUsers = 0;
@@ -73,6 +79,9 @@ export async function GET() {
           totalOwners,
           totalProperties,
           pendingApprovals,
+          pendingOwnerKyc,
+          pendingTenantKyc,
+          pendingAccountApprovals,
           totalVisits,
           totalBookings,
           totalActiveTenants,

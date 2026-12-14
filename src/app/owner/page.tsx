@@ -80,19 +80,18 @@ function OwnerLoginForm() {
       }
 
       if (redirect && redirect !== "/") {
-        router.push(redirect);
+        router.replace(redirect);
       } else if (data.redirectUrl) {
-        router.push(data.redirectUrl);
+        router.replace(data.redirectUrl);
       } else if (data.user.role === "PG_OWNER") {
-        router.push("/owner/dashboard");
+        router.replace("/owner/dashboard");
       } else if (data.user.role === "PG_STAFF") {
-        router.push("/staff/dashboard");
+        router.replace("/staff/dashboard");
       } else if (data.user.role === "SUPER_ADMIN") {
-        router.push("/admin");
+        router.replace("/admin");
       } else {
-        router.push("/dashboard");
+        router.replace("/dashboard");
       }
-      router.refresh();
     } catch (err: any) {
       setError(err.message || "Invalid owner or staff credentials");
     } finally {

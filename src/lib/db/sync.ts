@@ -30,38 +30,39 @@ interface SyncTableSpec {
   delegateKey: keyof PrismaClient;
   timestampField?: "updatedAt" | "createdAt" | "sentAt";
   parentTable?: string;
+  uniqueKeys?: string[][];
 }
 
 // Ordered by foreign-key dependencies (parents before children)
 const SYNC_TABLES: SyncTableSpec[] = [
-  { name: "User", delegateKey: "user", timestampField: "updatedAt" },
-  { name: "OwnerProfile", delegateKey: "ownerProfile", timestampField: "updatedAt" },
-  { name: "PGProperty", delegateKey: "pGProperty", timestampField: "updatedAt" },
-  { name: "PropertyAddress", delegateKey: "propertyAddress", parentTable: "PGProperty" },
-  { name: "Amenity", delegateKey: "amenity" },
-  { name: "PropertyAmenity", delegateKey: "propertyAmenity", parentTable: "PGProperty" },
-  { name: "Room", delegateKey: "room", timestampField: "updatedAt" },
-  { name: "Bed", delegateKey: "bed", timestampField: "updatedAt" },
+  { name: "User", delegateKey: "user", timestampField: "updatedAt", uniqueKeys: [["email"], ["phone"]] },
+  { name: "OwnerProfile", delegateKey: "ownerProfile", timestampField: "updatedAt", uniqueKeys: [["userId"]] },
+  { name: "PGProperty", delegateKey: "pGProperty", timestampField: "updatedAt", uniqueKeys: [["slug"]] },
+  { name: "PropertyAddress", delegateKey: "propertyAddress", parentTable: "PGProperty", uniqueKeys: [["propertyId"]] },
+  { name: "Amenity", delegateKey: "amenity", uniqueKeys: [["name"], ["code"]] },
+  { name: "PropertyAmenity", delegateKey: "propertyAmenity", parentTable: "PGProperty", uniqueKeys: [["propertyId", "amenityId"]] },
+  { name: "Room", delegateKey: "room", timestampField: "updatedAt", uniqueKeys: [["propertyId", "roomNumber"]] },
+  { name: "Bed", delegateKey: "bed", timestampField: "updatedAt", uniqueKeys: [["roomId", "bedNumber"]] },
   { name: "Media", delegateKey: "media", timestampField: "updatedAt" },
   { name: "PropertyMedia", delegateKey: "propertyMedia", timestampField: "createdAt" },
   { name: "VirtualTour", delegateKey: "virtualTour", timestampField: "updatedAt" },
-  { name: "TenantProfile", delegateKey: "tenantProfile", timestampField: "updatedAt" },
-  { name: "Booking", delegateKey: "booking", timestampField: "updatedAt" },
+  { name: "TenantProfile", delegateKey: "tenantProfile", timestampField: "updatedAt", uniqueKeys: [["userId"], ["currentBedId"]] },
+  { name: "Booking", delegateKey: "booking", timestampField: "updatedAt", uniqueKeys: [["bookingReference"]] },
   { name: "BookingStatusHistory", delegateKey: "bookingStatusHistory", timestampField: "createdAt" },
   { name: "TenantAllocation", delegateKey: "tenantAllocation", timestampField: "updatedAt" },
-  { name: "RentSchedule", delegateKey: "rentSchedule", timestampField: "updatedAt" },
-  { name: "Invoice", delegateKey: "invoice", timestampField: "updatedAt" },
-  { name: "Payment", delegateKey: "payment", timestampField: "updatedAt" },
-  { name: "Refund", delegateKey: "refund", timestampField: "createdAt" },
+  { name: "RentSchedule", delegateKey: "rentSchedule", timestampField: "updatedAt", uniqueKeys: [["tenantProfileId", "billingMonth"]] },
+  { name: "Invoice", delegateKey: "invoice", timestampField: "updatedAt", uniqueKeys: [["invoiceNumber"]] },
+  { name: "Payment", delegateKey: "payment", timestampField: "updatedAt", uniqueKeys: [["receiptNumber"], ["razorpayOrderId"], ["razorpayPaymentId"]] },
+  { name: "Refund", delegateKey: "refund", timestampField: "createdAt", uniqueKeys: [["razorpayRefundId"]] },
   { name: "Review", delegateKey: "review", timestampField: "updatedAt" },
-  { name: "MaintenanceRequest", delegateKey: "maintenanceRequest", timestampField: "updatedAt" },
+  { name: "MaintenanceRequest", delegateKey: "maintenanceRequest", timestampField: "updatedAt", uniqueKeys: [["ticketId"]] },
   { name: "PropertyVisit", delegateKey: "propertyVisit", timestampField: "updatedAt" },
   { name: "Announcement", delegateKey: "announcement", timestampField: "updatedAt" },
-  { name: "StaffProfile", delegateKey: "staffProfile", timestampField: "updatedAt" },
-  { name: "StaffInvitation", delegateKey: "staffInvitation", timestampField: "updatedAt" },
+  { name: "StaffProfile", delegateKey: "staffProfile", timestampField: "updatedAt", uniqueKeys: [["userId"]] },
+  { name: "StaffInvitation", delegateKey: "staffInvitation", timestampField: "updatedAt", uniqueKeys: [["token"]] },
   { name: "Notification", delegateKey: "notification", timestampField: "createdAt" },
   { name: "EmailLog", delegateKey: "emailLog", timestampField: "sentAt" },
-  { name: "OutboxMessage", delegateKey: "outboxMessage", timestampField: "updatedAt" },
+  { name: "OutboxMessage", delegateKey: "outboxMessage", timestampField: "updatedAt", uniqueKeys: [["eventId"]] },
   { name: "PlatformSettings", delegateKey: "platformSettings", timestampField: "updatedAt" },
   { name: "AuditLog", delegateKey: "auditLog", timestampField: "createdAt" },
 ];
@@ -73,6 +74,79 @@ type DynamicDelegate = {
   upsert: (args: Record<string, unknown>) => Promise<unknown>;
   deleteMany: (args: Record<string, unknown>) => Promise<{ count: number }>;
 };
+
+async function deleteUniqueConflicts(
+  spec: SyncTableSpec,
+  row: Record<string, unknown>,
+  sDel: DynamicDelegate
+): Promise<boolean> {
+  if (!spec.uniqueKeys || spec.uniqueKeys.length === 0) return false;
+  const id = String(row.id);
+  const orClauses: Record<string, unknown>[] = [];
+
+  for (const keyTuple of spec.uniqueKeys) {
+    const valid = keyTuple.every((field) => row[field] !== null && row[field] !== undefined);
+    if (!valid) continue;
+    if (keyTuple.length === 1) {
+      orClauses.push({ [keyTuple[0]]: row[keyTuple[0]] });
+    } else {
+      orClauses.push({ AND: keyTuple.map((field) => ({ [field]: row[field] })) });
+    }
+  }
+
+  if (orClauses.length === 0) return false;
+
+  const conflicts = await sDel.findMany({
+    where: {
+      AND: [{ id: { not: id } }, { OR: orClauses }],
+    },
+    select: { id: true },
+  });
+
+  const conflictIds = conflicts.map((c) => String(c.id)).filter(Boolean);
+  if (conflictIds.length === 0) return false;
+
+  await sDel.deleteMany({
+    where: { id: { in: conflictIds } },
+  });
+  return true;
+}
+
+async function pruneStaleExtraIdsReversed(
+  primary: PrismaClient,
+  secondary: PrismaClient
+): Promise<number> {
+  let totalPruned = 0;
+  for (const spec of [...SYNC_TABLES].reverse()) {
+    try {
+      const pDel = getDelegate(primary, spec.delegateKey);
+      const sDel = getDelegate(secondary, spec.delegateKey);
+      const secondaryCount = await sDel.count();
+      if (secondaryCount === 0) continue;
+
+      const [pIds, sIds] = await Promise.all([
+        pDel.findMany({ select: { id: true } }),
+        sDel.findMany({ select: { id: true } }),
+      ]);
+      const primaryIdSet = new Set(pIds.map((r) => String(r.id)));
+      const extraIds = sIds
+        .map((r) => String(r.id))
+        .filter((id) => !primaryIdSet.has(id));
+
+      if (extraIds.length > 0) {
+        const BATCH_SIZE = 500;
+        for (let idx = 0; idx < extraIds.length; idx += BATCH_SIZE) {
+          const batch = extraIds.slice(idx, idx + BATCH_SIZE);
+          const res = await sDel.deleteMany({ where: { id: { in: batch } } });
+          totalPruned += res.count;
+        }
+      }
+    } catch {
+      // Continue best-effort up the dependency chain
+    }
+  }
+  return totalPruned;
+}
 
 interface TableMeta {
   spec: SyncTableSpec;
@@ -337,8 +411,11 @@ export async function runConditionalDbSync(
     }
 
     // Phase 2: Copy ONLY changed tables (in FK dependency order)
+    let cascadeDeleteOccurred = false;
     for (const meta of metas) {
-      const { spec, primaryCount, secondaryCount, drift, secondaryLatest } = meta;
+      const { spec, primaryCount, secondaryLatest } = meta;
+      let secondaryCount = meta.secondaryCount;
+      let drift = meta.drift;
 
       if (meta.error) {
         report[spec.name] = {
@@ -354,8 +431,44 @@ export async function runConditionalDbSync(
         continue;
       }
 
+      const pDel = getDelegate(primary, spec.delegateKey);
+      const sDel = getDelegate(secondary, spec.delegateKey);
+
+      if (cascadeDeleteOccurred) {
+        try {
+          const liveSecondaryCount = await sDel.count();
+          if (liveSecondaryCount !== secondaryCount) {
+            secondaryCount = liveSecondaryCount;
+            drift = primaryCount - secondaryCount;
+          }
+        } catch {
+          // Keep snapshotted count on transient read error
+        }
+      }
+
       const hasParentChange = Boolean(spec.parentTable && changedTables.has(spec.parentTable));
-      const hasChanged = meta.hasOwnChange || hasParentChange;
+      let hasChanged = meta.hasOwnChange || hasParentChange || primaryCount !== secondaryCount;
+      let idParityMismatch = false;
+
+      // Timestamp-less lookup/join tables (Amenity, PropertyAddress, PropertyAmenity)
+      // can drift in IDs while having identical counts.
+      if (!hasChanged && !spec.timestampField && primaryCount > 0 && primaryCount === secondaryCount) {
+        try {
+          const [pIds, sIds] = await Promise.all([
+            pDel.findMany({ select: { id: true } }),
+            sDel.findMany({ select: { id: true } }),
+          ]);
+          if (pIds.length === primaryCount && sIds.length === secondaryCount) {
+            const pIdSet = new Set(pIds.map((r) => String(r.id)));
+            if (sIds.some((r) => !pIdSet.has(String(r.id)))) {
+              hasChanged = true;
+              idParityMismatch = true;
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
 
       if (!hasChanged) {
         report[spec.name] = {
@@ -373,26 +486,28 @@ export async function runConditionalDbSync(
       changedTables.add(spec.name);
 
       try {
-        const pDel = getDelegate(primary, spec.delegateKey);
-        const sDel = getDelegate(secondary, spec.delegateKey);
         let copied = 0;
         let deleted = 0;
 
         let rowsToUpsert: Record<string, unknown>[] = [];
         if (spec.timestampField) {
+          const effectiveSecondaryLatest = secondaryCount === 0 ? null : secondaryLatest;
           const hasTimestampUpdate =
-            (meta.primaryLatest?.getTime() ?? 0) > (secondaryLatest?.getTime() ?? 0);
+            (meta.primaryLatest?.getTime() ?? 0) > (effectiveSecondaryLatest?.getTime() ?? 0);
 
           if (hasTimestampUpdate || (primaryCount > 0 && secondaryCount === 0)) {
             rowsToUpsert = await pDel.findMany({
-              where: secondaryLatest
-                ? { [spec.timestampField]: { gt: secondaryLatest } }
+              where: effectiveSecondaryLatest
+                ? { [spec.timestampField]: { gt: effectiveSecondaryLatest } }
                 : undefined,
               orderBy: { [spec.timestampField]: "asc" },
             });
           }
 
-          if (primaryCount > secondaryCount && rowsToUpsert.length < drift) {
+          if (
+            (primaryCount > secondaryCount && rowsToUpsert.length < drift) ||
+            secondaryCount < meta.secondaryCount
+          ) {
             const [pIds, sIds] = await Promise.all([
               pDel.findMany({ select: { id: true } }),
               sDel.findMany({ select: { id: true } }),
@@ -418,6 +533,7 @@ export async function runConditionalDbSync(
           rowsToUpsert = await pDel.findMany();
         }
 
+        let prunedStalePass = false;
         let skippedConstraints = 0;
         for (const row of rowsToUpsert) {
           const id = row.id;
@@ -431,14 +547,52 @@ export async function runConditionalDbSync(
             });
             copied++;
           } catch {
-            skippedConstraints++;
+            let resolved = false;
+            try {
+              const removedConflict = await deleteUniqueConflicts(spec, row, sDel);
+              if (removedConflict) {
+                cascadeDeleteOccurred = true;
+                await sDel.upsert({
+                  where: { id },
+                  update: updateData,
+                  create: row,
+                });
+                copied++;
+                resolved = true;
+              }
+            } catch {
+              // Conflicting secondary row may have non-cascading child FKs; prune leaves-first once and retry
+              if (!prunedStalePass) {
+                prunedStalePass = true;
+                cascadeDeleteOccurred = true;
+                deleted += await pruneStaleExtraIdsReversed(primary, secondary);
+                try {
+                  await deleteUniqueConflicts(spec, row, sDel);
+                  await sDel.upsert({
+                    where: { id },
+                    update: updateData,
+                    create: row,
+                  });
+                  copied++;
+                  resolved = true;
+                } catch {
+                  // Leave skippedConstraints to increment below
+                }
+              }
+            }
+            if (!resolved) {
+              skippedConstraints++;
+            }
           }
         }
         if (skippedConstraints > 0) {
           console.warn(`[DB Sync] ${spec.name}: skipped ${skippedConstraints} row(s) due to constraint mismatch`);
         }
 
-        if (primaryCount < secondaryCount || hasParentChange) {
+        if (
+          secondaryCount > 0 &&
+          (primaryCount !== secondaryCount || hasParentChange || idParityMismatch)
+        ) {
           const [pIds, sIds] = await Promise.all([
             pDel.findMany({ select: { id: true } }),
             sDel.findMany({ select: { id: true } }),
@@ -449,13 +603,21 @@ export async function runConditionalDbSync(
             .filter((id) => !primaryIdSet.has(id));
 
           if (extraIds.length > 0) {
+            cascadeDeleteOccurred = true;
             const BATCH_SIZE = 500;
-            for (let idx = 0; idx < extraIds.length; idx += BATCH_SIZE) {
-              const batch = extraIds.slice(idx, idx + BATCH_SIZE);
-              const delRes = await sDel.deleteMany({
-                where: { id: { in: batch } },
-              });
-              deleted += delRes.count;
+            try {
+              for (let idx = 0; idx < extraIds.length; idx += BATCH_SIZE) {
+                const batch = extraIds.slice(idx, idx + BATCH_SIZE);
+                const delRes = await sDel.deleteMany({
+                  where: { id: { in: batch } },
+                });
+                deleted += delRes.count;
+              }
+            } catch {
+              if (!prunedStalePass) {
+                prunedStalePass = true;
+                deleted += await pruneStaleExtraIdsReversed(primary, secondary);
+              }
             }
           }
         }

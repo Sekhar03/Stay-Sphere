@@ -2,7 +2,12 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
-import { readFileBuffer, saveFileBuffer, buildStorageKey } from "@/lib/media/storage";
+import {
+  readFileBuffer,
+  saveFileBuffer,
+  buildStorageKey,
+  isReadOnlyFilesystemError,
+} from "@/lib/media/storage";
 import { processServerImage } from "@/lib/media/serverCompressor";
 import { MediaKind } from "@/lib/media/compress";
 
@@ -45,22 +50,35 @@ export async function POST(
       data: { status: "PROCESSING" },
     });
 
-    // 1. Read the uploaded raw bytes
-    let rawBuffer: Buffer;
-    try {
-      rawBuffer = await readFileBuffer(media.storageKey);
-    } catch (readErr: any) {
-      await prisma.media.update({
-        where: { id: media.id },
-        data: {
-          status: "FAILED",
-          failureReason: "UPLOAD_FILE_MISSING: Raw upload stream could not be read from storage",
-        },
-      });
-      return NextResponse.json(
-        { error: "Uploaded file not found in storage bucket" },
-        { status: 400 }
-      );
+    // 1. Read the uploaded raw bytes (disk or DB inlineRaw fallback)
+    let rawBuffer: Buffer | null = null;
+    if (media.variants) {
+      try {
+        const parsed = JSON.parse(media.variants);
+        if (parsed?.inlineRaw?.base64) {
+          rawBuffer = Buffer.from(parsed.inlineRaw.base64, "base64");
+        }
+      } catch {
+        // Ignore parse failure
+      }
+    }
+
+    if (!rawBuffer) {
+      try {
+        rawBuffer = await readFileBuffer(media.storageKey);
+      } catch {
+        await prisma.media.update({
+          where: { id: media.id },
+          data: {
+            status: "FAILED",
+            failureReason: "UPLOAD_FILE_MISSING: Raw upload stream could not be read from storage",
+          },
+        });
+        return NextResponse.json(
+          { error: "Uploaded file not found in storage bucket" },
+          { status: 400 }
+        );
+      }
     }
 
     // 2. Server compression pipeline (Sharp libvips: EXIF strip, variants, WebP, blur, bomb guard)
@@ -82,8 +100,9 @@ export async function POST(
       );
     }
 
-    // 3. Save generated variants to final storage
+    // 3. Save generated variants to final storage (or DB inline fallback on read-only FS)
     const variantsMeta: Record<string, any> = {};
+    const variantsForClient: Record<string, any> = {};
 
     for (const [vName, vData] of Object.entries(processed.variants)) {
       const variantKey = buildStorageKey({
@@ -97,22 +116,45 @@ export async function POST(
         hash: processed.sha256,
       });
 
-      const saved = await saveFileBuffer(variantKey, vData.buffer, vData.contentType);
-      variantsMeta[vName] = {
-        key: saved.key,
-        url: saved.url,
-        width: vData.width,
-        height: vData.height,
-        bytes: vData.bytes,
+      try {
+        const saved = await saveFileBuffer(variantKey, vData.buffer, vData.contentType);
+        variantsMeta[vName] = {
+          key: saved.key,
+          url: saved.url,
+          width: vData.width,
+          height: vData.height,
+          bytes: vData.bytes,
+        };
+      } catch (storageErr) {
+        if (!isReadOnlyFilesystemError(storageErr) && !process.env.VERCEL) {
+          throw storageErr;
+        }
+        variantsMeta[vName] = {
+          key: variantKey,
+          url: `/api/media/file/${media.id}?variant=${encodeURIComponent(vName)}`,
+          width: vData.width,
+          height: vData.height,
+          bytes: vData.bytes,
+          mimeType: vData.contentType,
+          base64: vData.buffer.toString("base64"),
+        };
+      }
+
+      variantsForClient[vName] = {
+        key: variantsMeta[vName].key,
+        url: variantsMeta[vName].url,
+        width: variantsMeta[vName].width,
+        height: variantsMeta[vName].height,
+        bytes: variantsMeta[vName].bytes,
       };
     }
 
     // Primary URL to display (prefer medium or large)
     const primaryUrl =
-      variantsMeta.medium?.url ||
-      variantsMeta.large?.url ||
-      variantsMeta.preview?.url ||
-      variantsMeta.thumb?.url;
+      variantsForClient.medium?.url ||
+      variantsForClient.large?.url ||
+      variantsForClient.preview?.url ||
+      variantsForClient.thumb?.url;
 
     // 4. Update Media row with READY status and metadata
     const updatedMedia = await prisma.media.update({
@@ -147,7 +189,7 @@ export async function POST(
           roomId: media.roomId || null,
           title: "360° Panorama Room View",
           assetType: "PANORAMA_360",
-          assetUrl: variantsMeta.large?.url || primaryUrl,
+          assetUrl: variantsForClient.large?.url || primaryUrl,
           sortOrder: media.sortOrder,
         },
       });
@@ -155,8 +197,8 @@ export async function POST(
 
     return NextResponse.json({
       success: true,
-      media: updatedMedia,
-      variants: variantsMeta,
+      media: { ...updatedMedia, variants: JSON.stringify(variantsForClient) },
+      variants: variantsForClient,
       blurData: processed.blurData,
     });
   } catch (error: any) {

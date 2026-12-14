@@ -8,6 +8,18 @@ import { Role, PropertyVerificationStatus, FALLBACK_AMENITY_CODE_MAP } from "@/l
 import { enforceRateLimit } from "@/lib/rateLimit";
 import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
+const parseOptionalDate = (raw?: string | null): Date | null => {
+  if (!raw || !raw.trim()) return null;
+  const parsed = new Date(raw.trim());
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const extractMediaIdFromUrl = (url?: string | null): string | null => {
+  if (!url) return null;
+  const match = url.match(/\/api\/media\/file\/([^/?#]+)/);
+  return match?.[1] || null;
+};
+
 export async function POST(req: NextRequest) {
   try {
     const rateLimited = await enforceRateLimit(req, "auth:register", 10, 60);
@@ -48,6 +60,7 @@ export async function POST(req: NextRequest) {
           email: validatedData.email.toLowerCase().trim(),
           phone: normalizedPhone,
           passwordHash,
+          avatarUrl: validatedData.photoUrl?.trim() || null,
           role,
           isActive: false, // Inactive until admin approves
         },
@@ -250,7 +263,21 @@ export async function POST(req: NextRequest) {
         await tx.tenantProfile.create({
           data: {
             userId: user.id,
-            emergencyContact: validatedData.emergencyContact?.trim() || null,
+            dateOfBirth: parseOptionalDate(validatedData.dateOfBirth),
+            gender: validatedData.gender || null,
+            occupation: validatedData.occupation || null,
+            organizationName: validatedData.organizationName?.trim() || null,
+            emergencyContactName: validatedData.emergencyContactName?.trim() || null,
+            emergencyRelation: validatedData.emergencyRelation?.trim() || null,
+            emergencyContact: normalizeIndianPhone(validatedData.emergencyContact) || validatedData.emergencyContact?.trim() || null,
+            addressLine1: validatedData.addressLine1?.trim() || null,
+            addressLine2: validatedData.addressLine2?.trim() || null,
+            city: validatedData.city?.trim() || null,
+            state: validatedData.state?.trim() || null,
+            pincode: validatedData.pincode?.trim() || null,
+            foodPreference: validatedData.foodPreference || null,
+            preferredMoveInDate: parseOptionalDate(validatedData.preferredMoveInDate),
+            photoUrl: validatedData.photoUrl?.trim() || null,
             idProofType: validatedData.idProofType?.trim() || "Aadhaar Card",
             idProofNumber: validatedData.idProofNumber?.trim() || null,
             idProofDocumentUrl: validatedData.idProofDocumentUrl?.trim() || null,
@@ -260,6 +287,39 @@ export async function POST(req: NextRequest) {
             tcAcceptedIp: validatedData.tcAccepted ? clientIp : null,
             tcVersion: validatedData.tcAccepted ? (validatedData.tcVersion || "v1.0-2026") : null,
           },
+        });
+      }
+
+      // Claim ownership of any pre-signup inline uploaded Media files
+      const linkedMediaIds = [
+        extractMediaIdFromUrl(validatedData.idProofDocumentUrl),
+        extractMediaIdFromUrl(validatedData.photoUrl),
+        extractMediaIdFromUrl(validatedData.kycDocUrl),
+        extractMediaIdFromUrl(validatedData.propertyDocUrl),
+      ].filter((id): id is string => Boolean(id));
+
+      if (linkedMediaIds.length > 0) {
+        await tx.media.updateMany({
+          where: { id: { in: linkedMediaIds }, ownerUserId: "anonymous" },
+          data: { ownerUserId: user.id },
+        });
+      }
+
+      // Notify all Super Admins immediately so new registrations appear in Admin Panel alerts
+      const superAdmins = await tx.user.findMany({
+        where: { role: Role.SUPER_ADMIN, isActive: true },
+        select: { id: true },
+      });
+      if (superAdmins.length > 0) {
+        const locationSuffix = validatedData.city?.trim() ? ` from ${validatedData.city.trim()}` : "";
+        const roleLabel = role === Role.PG_OWNER ? "PG Owner" : "Tenant Resident";
+        await tx.notification.createMany({
+          data: superAdmins.map((admin) => ({
+            userId: admin.id,
+            title: `New ${roleLabel} Approval Required`,
+            message: `${user.name} (${user.email})${locationSuffix} submitted registration & KYC for admin verification.`,
+            isRead: false,
+          })),
         });
       }
 
@@ -274,6 +334,8 @@ export async function POST(req: NextRequest) {
             role: user.role,
             email: user.email,
             name: user.name,
+            city: validatedData.city?.trim() || null,
+            occupation: validatedData.occupation || null,
             pendingApproval: true,
           }),
         },

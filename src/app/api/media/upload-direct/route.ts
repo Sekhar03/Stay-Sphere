@@ -1,6 +1,6 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
-import { saveFileBuffer } from "@/lib/media/storage";
+import { saveFileBuffer, isReadOnlyFilesystemError } from "@/lib/media/storage";
 import { requireAuth } from "@/lib/auth/rbac";
 import prisma from "@/lib/db/prisma";
 
@@ -70,7 +70,24 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    await saveFileBuffer(key, buffer, contentType);
+    try {
+      await saveFileBuffer(key, buffer, contentType);
+    } catch (storageErr) {
+      if (!isReadOnlyFilesystemError(storageErr) && !process.env.VERCEL) {
+        throw storageErr;
+      }
+      await prisma.media.update({
+        where: { id: mediaId },
+        data: {
+          variants: JSON.stringify({
+            inlineRaw: {
+              mimeType: contentType,
+              base64: buffer.toString("base64"),
+            },
+          }),
+        },
+      });
+    }
 
     return NextResponse.json({
       success: true,

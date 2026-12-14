@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/jwt";
-import { saveFileBuffer } from "@/lib/media/storage";
+import { saveFileBuffer, isReadOnlyFilesystemError } from "@/lib/media/storage";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import prisma from "@/lib/db/prisma";
 import crypto from "crypto";
@@ -26,6 +26,31 @@ const ALLOWED_PURPOSES = new Set([
 ]);
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15MB
+
+const EXT_TO_MIME: Record<string, string> = {
+  pdf: "application/pdf",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  heic: "image/heic",
+  heif: "image/heif",
+};
+
+function detectMimeFromMagicBytes(buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (buf.subarray(0, 5).toString("ascii") === "%PDF-") return "application/pdf";
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
+  if (
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  if (buf.subarray(4, 8).toString("ascii") === "ftyp") return "image/heic";
+  return null;
+}
 
 function hasValidMagicBytes(buf: Buffer, mimeType: string): boolean {
   if (buf.length < 12) return false;
@@ -73,7 +98,24 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const mimeType = file.type || "application/octet-stream";
+    const arrayBuffer = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
+    if (buffer.length > MAX_FILE_SIZE) {
+      return NextResponse.json(
+        { error: "File size must be between 1 byte and 15MB." },
+        { status: 400 }
+      );
+    }
+
+    let mimeType = (file.type || "").toLowerCase().trim();
+    if (mimeType === "image/jpg") mimeType = "image/jpeg";
+    if (mimeType === "image/x-png") mimeType = "image/png";
+    if (!mimeType || mimeType === "application/octet-stream") {
+      const extFromName = file.name?.split(".").pop()?.toLowerCase() || "";
+      mimeType = detectMimeFromMagicBytes(buffer) || EXT_TO_MIME[extFromName] || mimeType;
+    }
+
     if (!ALLOWED_MIME_TYPES.has(mimeType)) {
       return NextResponse.json(
         {
@@ -84,10 +126,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const arrayBuffer = await file.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    if (buffer.length > MAX_FILE_SIZE || !hasValidMagicBytes(buffer, mimeType)) {
+    if (!hasValidMagicBytes(buffer, mimeType)) {
       return NextResponse.json(
         { error: "File contents do not match an allowed PDF or image format." },
         { status: 400 }
@@ -110,31 +149,57 @@ export async function POST(req: NextRequest) {
     const userId = session?.userId || "anonymous";
     const storageKey = `uploads/documents/${userId}/${mediaId}-${hash.slice(0, 8)}.${ext}`;
 
-    const { url } = await saveFileBuffer(storageKey, buffer, mimeType);
+    let finalUrl = `/api/media/file/${mediaId}`;
+    let storedInDbInline = false;
 
-    if (session?.userId) {
+    try {
+      const saved = await saveFileBuffer(storageKey, buffer, mimeType);
+      finalUrl = saved.url;
+    } catch (storageErr) {
+      if (!isReadOnlyFilesystemError(storageErr) && !process.env.VERCEL) {
+        throw storageErr;
+      }
+      // Read-only serverless deployment (e.g. Vercel without Blob/S3) — store in Media DB row
+      storedInDbInline = true;
+    }
+
+    const inlinePayload = storedInDbInline
+      ? JSON.stringify({
+          inlineFile: {
+            mimeType,
+            filename: file.name,
+            base64: buffer.toString("base64"),
+          },
+        })
+      : undefined;
+
+    if (session?.userId || storedInDbInline) {
       try {
         await prisma.media.create({
           data: {
             id: mediaId,
-            ownerUserId: session.userId,
+            ownerUserId: session?.userId || "anonymous",
             purpose,
-            visibility: "PRIVATE",
+            visibility: purpose === "PROPERTY_PHOTO" || purpose === "PANORAMA" ? "PUBLIC" : "PRIVATE",
             status: "READY",
             sha256: hash,
             storageKey,
-            url,
+            url: finalUrl,
+            ...(inlinePayload ? { variants: inlinePayload } : {}),
             bytes: buffer.length,
           },
         });
       } catch (dbErr) {
+        if (storedInDbInline) {
+          throw dbErr;
+        }
         console.warn("Media DB record creation skipped:", dbErr);
       }
     }
 
     return NextResponse.json({
       success: true,
-      url,
+      url: finalUrl,
       mediaId,
       filename: file.name,
       size: file.size,

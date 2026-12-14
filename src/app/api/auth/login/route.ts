@@ -85,6 +85,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Check if PG_STAFF has an active StaffProfile
+    if (user.role === Role.PG_STAFF && (!user.staffProfile || !user.staffProfile.isActive)) {
+      return NextResponse.json(
+        { error: "Your staff profile is currently inactive. Contact your property owner." },
+        { status: 403 }
+      );
+    }
+
     let permissions: string[] = [];
     if (user.staffProfile?.permissions) {
       try {
@@ -145,11 +153,15 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    const isHttps =
+      req.nextUrl.protocol === "https:" ||
+      req.headers.get("x-forwarded-proto") === "https";
+
     res.cookies.set({
       name: TOKEN_COOKIE_NAME,
       value: token,
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure: isHttps,
       path: "/",
       sameSite: "lax",
       maxAge: 7 * 24 * 60 * 60,

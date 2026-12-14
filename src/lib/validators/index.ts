@@ -27,6 +27,48 @@ const FoodOption = { NONE: "NONE", BREAKFAST_ONLY: "BREAKFAST_ONLY", TWO_MEALS: 
 const SharingType = { SINGLE: "SINGLE", DOUBLE: "DOUBLE", TRIPLE: "TRIPLE", FOUR_PLUS: "FOUR_PLUS" } as const;
 const TicketCategory = { PLUMBING: "PLUMBING", ELECTRICAL: "ELECTRICAL", WIFI_INTERNET: "WIFI_INTERNET", CLEANING: "CLEANING", FOOD_QUALITY: "FOOD_QUALITY", SECURITY: "SECURITY", OTHER: "OTHER" } as const;
 
+export function validateGovernmentIdNumber(idProofType?: string | null, rawNumber?: string | null): string | null {
+  const num = (rawNumber || "").trim();
+  if (!num) return "Government ID number is required";
+
+  const type = (idProofType || "Aadhaar Card").toLowerCase();
+  if (type.includes("aadhaar")) {
+    const cleaned = num.replace(/[\s-]/g, "");
+    if (!/^\d{12}$/.test(cleaned)) {
+      return "Enter a valid 12-digit Aadhaar number";
+    }
+    return null;
+  }
+  if (type.includes("pan")) {
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(num.toUpperCase())) {
+      return "Enter a valid 10-character PAN (e.g. ABCDE1234F)";
+    }
+    return null;
+  }
+  if (type.includes("passport")) {
+    if (!/^[A-Z0-9]{7,12}$/i.test(num.replace(/\s+/g, ""))) {
+      return "Enter a valid Passport number (7-12 alphanumeric characters)";
+    }
+    return null;
+  }
+  if (type.includes("voter")) {
+    if (!/^[A-Z0-9]{8,15}$/i.test(num.replace(/[\s/]/g, ""))) {
+      return "Enter a valid Voter ID (EPIC) number";
+    }
+    return null;
+  }
+  if (type.includes("driving")) {
+    if (!/^[A-Z0-9-]{8,20}$/i.test(num.replace(/\s+/g, ""))) {
+      return "Enter a valid Driving License number (8-20 characters)";
+    }
+    return null;
+  }
+  if (num.length < 4 || num.length > 30) {
+    return "ID number must be between 4 and 30 characters";
+  }
+  return null;
+}
+
 // Auth schemas
 export const registerSchema = z.object({
   name: z.string().min(2, "Name must be at least 2 characters").max(60),
@@ -35,11 +77,21 @@ export const registerSchema = z.object({
   password: z.string().min(8, "Password must be at least 8 characters long"),
   role: z.enum(["CUSTOMER_TENANT", "PG_OWNER"]).default("CUSTOMER_TENANT"),
   companyName: z.string().optional(),
-  
-  // Tenant KYC details
+  fullProfile: z.boolean().optional(),
+
+  // Tenant personal, demographic & KYC details
+  dateOfBirth: z.string().optional(),
+  gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"]).optional(),
+  occupation: z.enum(["STUDENT", "WORKING_PROFESSIONAL", "SELF_EMPLOYED", "OTHER"]).optional(),
+  organizationName: z.string().max(120).optional(),
+  emergencyContactName: z.string().max(80).optional(),
+  emergencyRelation: z.string().max(40).optional(),
+  emergencyContact: z.string().optional(),
+  foodPreference: z.enum(["VEG", "NON_VEG", "EGGETARIAN", "JAIN", "VEGAN", "FLEXIBLE"]).optional(),
+  preferredMoveInDate: z.string().optional(),
+  photoUrl: safeUrlSchema.optional().or(z.literal("")),
   idProofType: z.string().optional(),
   idProofNumber: z.string().optional(),
-  emergencyContact: z.string().optional(),
   idProofDocumentUrl: safeUrlSchema.optional().or(z.literal("")),
   tcAccepted: z.boolean().optional(),
   tcVersion: z.string().optional(),
@@ -53,7 +105,7 @@ export const registerSchema = z.object({
   bankIfscCode: z.string().optional(),
   kycDocUrl: safeUrlSchema.optional().or(z.literal("")),
 
-  // Rent home / PG Property Details (during owner signup)
+  // Shared address & Owner Rent home Property Details
   propertyName: z.string().optional(),
   propertyDescription: z.string().optional(),
   propertyType: z.enum(["PG", "FLAT", "HOSTEL"]).default("PG"),
@@ -65,13 +117,13 @@ export const registerSchema = z.object({
   securityDeposit: z.number().optional().default(10000),
   maintenanceCharges: z.number().optional().default(0),
   electricityCharges: z.string().optional().default("As per sub-meter consumption"),
-  addressLine1: z.string().optional(),
-  addressLine2: z.string().optional(),
+  addressLine1: z.string().max(200).optional(),
+  addressLine2: z.string().max(200).optional(),
   landmark: z.string().optional(),
   locality: z.string().optional(),
   area: z.string().optional(),
-  city: z.string().optional().default("Bangalore"),
-  state: z.string().optional().default("Karnataka"),
+  city: z.string().max(80).optional(),
+  state: z.string().max(80).optional(),
   pincode: z.string().optional(),
   latitude: z.number().optional().default(12.9716),
   longitude: z.number().optional().default(77.5946),
@@ -101,6 +153,110 @@ export const registerSchema = z.object({
       snacks: z.array(z.string()).optional().default([]),
     })
     .optional(),
+}).superRefine((data, ctx) => {
+  if (data.pincode && data.pincode.trim() !== "" && !/^[1-9][0-9]{5}$/.test(data.pincode.trim())) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["pincode"], message: "Enter a valid 6-digit Indian PIN code" });
+  }
+  if (data.idProofNumber && data.idProofNumber.trim() !== "") {
+    const idErr = validateGovernmentIdNumber(data.idProofType, data.idProofNumber);
+    if (idErr) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["idProofNumber"], message: idErr });
+    }
+  }
+  if (data.role === "CUSTOMER_TENANT" && data.fullProfile) {
+    if (!data.phone?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["phone"], message: "Mobile number is required" });
+    }
+    if (!data.dateOfBirth?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["dateOfBirth"], message: "Date of birth is required" });
+    }
+    if (!data.gender) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["gender"], message: "Gender selection is required" });
+    }
+    if (!data.occupation) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["occupation"], message: "Occupation / resident status is required" });
+    }
+    if (!data.organizationName?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["organizationName"], message: "College or employer name is required" });
+    }
+    if (!data.addressLine1?.trim() || data.addressLine1.trim().length < 5) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["addressLine1"], message: "Permanent house/street address (min 5 chars) is required" });
+    }
+    if (!data.city?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["city"], message: "Permanent city is required" });
+    }
+    if (!data.state?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["state"], message: "Permanent state is required" });
+    }
+    if (!data.pincode?.trim() || !/^[1-9][0-9]{5}$/.test(data.pincode.trim())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["pincode"], message: "Valid 6-digit Indian PIN code is required" });
+    }
+    if (!data.emergencyContactName?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["emergencyContactName"], message: "Emergency / guardian contact name is required" });
+    }
+    if (!data.emergencyRelation?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["emergencyRelation"], message: "Emergency contact relationship is required" });
+    }
+    if (!data.emergencyContact?.trim() || !/^[0-9+()-\s]{10,15}$/.test(data.emergencyContact.trim())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["emergencyContact"], message: "Valid emergency guardian phone number is required" });
+    }
+    const idErr = validateGovernmentIdNumber(data.idProofType, data.idProofNumber);
+    if (idErr) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["idProofNumber"], message: idErr });
+    }
+    if (!data.idProofDocumentUrl?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["idProofDocumentUrl"], message: "Uploading your Government ID proof document is required" });
+    }
+    if (!data.tcAccepted) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["tcAccepted"], message: "You must accept Terms & Conditions and Resident Rules" });
+    }
+  }
+});
+
+export const adminCreateUserSchema = z.object({
+  name: z.string().trim().min(2, "Full name must be at least 2 characters").max(60),
+  email: z.string().trim().email("Invalid email address"),
+  phone: z.string().trim().regex(/^[0-9+()-\s]{10,15}$/, "Enter a valid 10-15 digit phone number").optional().or(z.literal("")),
+  password: z.string().min(8, "Password must be at least 8 characters long"),
+  role: z.enum(["CUSTOMER_TENANT", "PG_OWNER", "PG_STAFF", "SUPER_ADMIN"]).default("CUSTOMER_TENANT"),
+  activateImmediately: z.boolean().default(true),
+  verifyKycImmediately: z.boolean().default(true),
+  sendCredentialsEmail: z.boolean().default(true),
+
+  // Tenant details
+  dateOfBirth: z.string().optional(),
+  gender: z.enum(["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"]).optional(),
+  occupation: z.enum(["STUDENT", "WORKING_PROFESSIONAL", "SELF_EMPLOYED", "OTHER"]).optional(),
+  organizationName: z.string().max(120).optional(),
+  addressLine1: z.string().max(200).optional(),
+  addressLine2: z.string().max(200).optional(),
+  city: z.string().max(80).optional(),
+  state: z.string().max(80).optional(),
+  pincode: z.string().optional(),
+  emergencyContactName: z.string().max(80).optional(),
+  emergencyRelation: z.string().max(40).optional(),
+  emergencyContact: z.string().optional(),
+  foodPreference: z.enum(["VEG", "NON_VEG", "EGGETARIAN", "JAIN", "VEGAN", "FLEXIBLE"]).optional(),
+  preferredMoveInDate: z.string().optional(),
+  photoUrl: safeUrlSchema.optional().or(z.literal("")),
+  idProofType: z.string().optional(),
+  idProofNumber: z.string().optional(),
+  idProofDocumentUrl: safeUrlSchema.optional().or(z.literal("")),
+
+  // Owner details
+  companyName: z.string().max(120).optional(),
+  panNumber: z.string().optional(),
+  gstNumber: z.string().optional(),
+  bankAccountName: z.string().max(120).optional(),
+  bankAccountNumber: z.string().optional(),
+  bankIfscCode: z.string().optional(),
+  kycDocUrl: safeUrlSchema.optional().or(z.literal("")),
+
+  // Staff details
+  ownerId: z.string().optional(),
+  propertyId: z.string().optional().nullable(),
+  staffRole: z.string().optional(),
+  permissions: z.array(z.string()).optional(),
 });
 
 export const loginSchema = z.object({

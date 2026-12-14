@@ -6,16 +6,23 @@ const {
   mockAuthUser,
   mockPrisma,
   mockInvalidateCachePrefix,
+  mockFailoverStatus,
+  mockSaveFileBuffer,
+  mockReadFileBuffer,
 } = vi.hoisted(() => {
   const sessionFn = vi.fn();
   const authFn = vi.fn();
   const invalidateFn = vi.fn(async () => {});
+  const failoverFn = vi.fn(() => ({ activeRole: "primary" }));
+  const saveBufFn = vi.fn();
+  const readBufFn = vi.fn();
 
   const makeModel = () => ({
     findFirst: vi.fn(),
     findUnique: vi.fn(),
     findMany: vi.fn(),
     create: vi.fn(),
+    createMany: vi.fn(),
     update: vi.fn(),
     updateMany: vi.fn(),
     count: vi.fn(),
@@ -23,6 +30,13 @@ const {
   });
 
   const txPrisma: any = {
+    user: makeModel(),
+    ownerProfile: makeModel(),
+    staffProfile: makeModel(),
+    media: makeModel(),
+    notification: makeModel(),
+    emailLog: makeModel(),
+    pGProperty: makeModel(),
     payment: makeModel(),
     booking: makeModel(),
     bed: makeModel(),
@@ -37,8 +51,6 @@ const {
 
   const prismaMock: any = {
     ...txPrisma,
-    pGProperty: makeModel(),
-    ownerProfile: makeModel(),
     review: makeModel(),
     $transaction: vi.fn(async (cb: (tx: any) => Promise<any>) => cb(txPrisma)),
     __tx: txPrisma,
@@ -49,6 +61,9 @@ const {
     mockAuthUser: authFn,
     mockPrisma: prismaMock,
     mockInvalidateCachePrefix: invalidateFn,
+    mockFailoverStatus: failoverFn,
+    mockSaveFileBuffer: saveBufFn,
+    mockReadFileBuffer: readBufFn,
   };
 });
 
@@ -56,7 +71,17 @@ vi.mock("@/lib/db/prisma", () => ({
   default: mockPrisma,
   prisma: mockPrisma,
   isDatabaseConnectivityError: () => false,
+  getDbFailoverStatus: mockFailoverStatus,
 }));
+
+vi.mock("@/lib/media/storage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/media/storage")>();
+  return {
+    ...actual,
+    saveFileBuffer: mockSaveFileBuffer,
+    readFileBuffer: mockReadFileBuffer,
+  };
+});
 
 vi.mock("@/lib/cache/redisCache", () => ({
   getOrComputeCached: vi.fn(async (_key: string, _ttl: number, compute: () => Promise<any>) => ({
@@ -101,6 +126,7 @@ import {
   normalizeIndianPhone,
   buildPhoneCandidates,
   createPaymentOrderSchema,
+  validateGovernmentIdNumber,
 } from "@/lib/validators";
 import {
   getRentReminderTemplate,
@@ -111,12 +137,24 @@ import { settleSuccessfulPayment } from "@/lib/payments/settlePayment";
 import { GET as getProperties } from "@/app/api/properties/route";
 import { POST as createPaymentOrder } from "@/app/api/payments/create-order/route";
 import { PATCH as patchBooking } from "@/app/api/bookings/route";
+import { hashPassword } from "@/lib/auth/jwt";
+import { POST as loginHandler } from "@/app/api/auth/login/route";
+import { GET as meHandler } from "@/app/api/auth/me/route";
+import { POST as registerHandler } from "@/app/api/auth/register/route";
+import { GET as getAdminKycHandler } from "@/app/api/admin/kyc/route";
+import {
+  POST as createAdminUserHandler,
+  PATCH as patchAdminUserHandler,
+} from "@/app/api/admin/users/route";
+import { POST as uploadMediaHandler } from "@/app/api/media/upload/route";
+import { GET as getMediaFileHandler } from "@/app/api/media/file/[id]/route";
 import { POST as createVirtualTour } from "@/app/api/virtual-tours/route";
 import { BedStatus, BookingStatus, PaymentStatus, Role } from "@/lib/constants";
 
 describe("Regression Suite: Core Process Flows & Bug Fixes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFailoverStatus.mockReturnValue({ activeRole: "primary" });
   });
 
   it("normalizes Indian phone inputs and builds consistent lookup candidates", () => {
@@ -409,5 +447,524 @@ describe("Regression Suite: Core Process Flows & Bug Fixes", () => {
         }),
       })
     );
+  });
+
+  describe("Failover-Safe Auth & Media Upload/Serving", () => {
+    it("preserves valid JWT session in requireAuth during secondary failover when staffProfile/user lags, but rejects on primary or explicit deactivation", async () => {
+      const { requireAuth } = await vi.importActual<typeof import("@/lib/auth/rbac")>("@/lib/auth/rbac");
+
+      mockSession.mockResolvedValue({
+        userId: "staff_u1",
+        email: "manager@staysphere.in",
+        name: "Vikram Manager",
+        role: Role.PG_STAFF,
+        ownerId: "owner_1",
+        staffRole: "PROPERTY_MANAGER",
+        permissions: ["MANAGE_BEDS"],
+      });
+
+      // Secondary failover with missing staffProfile row (lagging replica)
+      mockFailoverStatus.mockReturnValue({ activeRole: "secondary" });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: "staff_u1",
+        role: Role.PG_STAFF,
+        isActive: true,
+        email: "manager@staysphere.in",
+        name: "Vikram Manager",
+        ownerProfile: null,
+        staffProfile: null,
+      });
+
+      const secRes = await requireAuth([Role.PG_STAFF]);
+      expect("user" in secRes).toBe(true);
+      if ("user" in secRes) {
+        expect(secRes.user.ownerId).toBe("owner_1");
+        expect(secRes.user.permissions).toEqual(["MANAGE_BEDS"]);
+      }
+
+      // Secondary failover with un-replicated user row altogether
+      mockPrisma.user.findUnique.mockResolvedValue(null);
+      const secMissingUser = await requireAuth([Role.PG_STAFF]);
+      expect("user" in secMissingUser).toBe(true);
+
+      // Explicitly deactivated account STILL rejected even on secondary
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: "staff_u1",
+        role: Role.PG_STAFF,
+        isActive: false,
+        email: "manager@staysphere.in",
+        name: "Vikram Manager",
+        ownerProfile: null,
+        staffProfile: null,
+      });
+      const secDeactivated = await requireAuth([Role.PG_STAFF]);
+      expect("errorResponse" in secDeactivated).toBe(true);
+      if ("errorResponse" in secDeactivated) {
+        expect(secDeactivated.errorResponse.status).toBe(401);
+      }
+
+      // Primary DB with missing staffProfile is rejected (403)
+      mockFailoverStatus.mockReturnValue({ activeRole: "primary" });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: "staff_u1",
+        role: Role.PG_STAFF,
+        isActive: true,
+        email: "manager@staysphere.in",
+        name: "Vikram Manager",
+        ownerProfile: null,
+        staffProfile: null,
+      });
+      const primNoStaff = await requireAuth([Role.PG_STAFF]);
+      expect("errorResponse" in primNoStaff).toBe(true);
+      if ("errorResponse" in primNoStaff) {
+        expect(primNoStaff.errorResponse.status).toBe(403);
+      }
+    });
+
+    it("does not clear staysphere_token cookie in GET /api/auth/me during secondary failover lag", async () => {
+      mockSession.mockResolvedValue({
+        userId: "owner_u1",
+        email: "owner1@staysphere.in",
+        name: "Owner One",
+        role: Role.PG_OWNER,
+        ownerId: "owner_1",
+      });
+      mockFailoverStatus.mockReturnValue({ activeRole: "secondary" });
+      mockPrisma.user.findUnique.mockResolvedValue(null);
+
+      const req = new NextRequest("http://localhost:3000/api/auth/me");
+      const res = await meHandler(req);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.user?.email).toBe("owner1@staysphere.in");
+      expect(res.cookies.get("staysphere_token")).toBeUndefined();
+    });
+
+    it("rejects PG_STAFF login without active staffProfile (403) and respects HTTP vs HTTPS for Secure cookie flag", async () => {
+      const passwordHash = await hashPassword("Pass@2026");
+
+      // Missing staffProfile for PG_STAFF -> 403
+      mockPrisma.user.findFirst.mockResolvedValue({
+        id: "staff_u1",
+        email: "manager@staysphere.in",
+        name: "Manager",
+        role: Role.PG_STAFF,
+        isActive: true,
+        passwordHash,
+        ownerProfile: null,
+        tenantProfile: null,
+        staffProfile: null,
+      });
+
+      const blockedReq = new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "manager@staysphere.in", password: "Pass@2026" }),
+      });
+      const blockedRes = await loginHandler(blockedReq);
+      expect(blockedRes.status).toBe(403);
+
+      // Valid owner login over HTTP -> cookie secure=false
+      mockPrisma.user.findFirst.mockResolvedValue({
+        id: "owner_u1",
+        email: "owner1@staysphere.in",
+        name: "Owner One",
+        role: Role.PG_OWNER,
+        isActive: true,
+        passwordHash,
+        ownerProfile: { id: "owner_1", businessName: "StaySphere Homes", verificationStatus: "APPROVED" },
+        tenantProfile: null,
+        staffProfile: null,
+      });
+
+      const httpReq = new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "owner1@staysphere.in", password: "Pass@2026" }),
+      });
+      const httpRes = await loginHandler(httpReq);
+      expect(httpRes.status).toBe(200);
+      const httpCookie = httpRes.cookies.get("staysphere_token");
+      expect(httpCookie?.value).toBeTruthy();
+      expect(httpCookie?.secure).toBe(false);
+
+      // Valid owner login behind HTTPS proxy -> cookie secure=true
+      const httpsReq = new NextRequest("http://staysphere.vercel.app/api/auth/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-proto": "https",
+        },
+        body: JSON.stringify({ email: "owner1@staysphere.in", password: "Pass@2026" }),
+      });
+      const httpsRes = await loginHandler(httpsReq);
+      expect(httpsRes.status).toBe(200);
+      expect(httpsRes.cookies.get("staysphere_token")?.secure).toBe(true);
+    });
+
+    it("infers PDF MIME via magic bytes and persists inline DB fallback on EROFS in POST /api/media/upload", async () => {
+      mockSession.mockResolvedValue(null);
+      mockSaveFileBuffer.mockRejectedValue(
+        Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" })
+      );
+      mockPrisma.media.create.mockResolvedValue({ id: "doc_test" });
+
+      const pdfBytes = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n", "ascii");
+      const formData = new FormData();
+      const file = new File([pdfBytes], "aadhaar.pdf", { type: "" });
+      formData.append("file", file);
+      formData.append("purpose", "KYC");
+
+      const req = new NextRequest("http://localhost:3000/api/media/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const res = await uploadMediaHandler(req);
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.success).toBe(true);
+      expect(data.mimeType).toBe("application/pdf");
+      expect(data.url).toMatch(/^\/api\/media\/file\/doc_/);
+      expect(mockPrisma.media.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            ownerUserId: "anonymous",
+            visibility: "PRIVATE",
+            variants: expect.stringContaining(pdfBytes.toString("base64")),
+          }),
+        })
+      );
+    });
+
+    it("serves inline base64 media and enforces RBAC on non-anonymous PRIVATE files in GET /api/media/file/[id]", async () => {
+      const pdfBytes = Buffer.from("%PDF-1.4\nhello\n", "ascii");
+
+      // 1. Pre-signup anonymous KYC upload is readable
+      mockPrisma.media.findUnique.mockResolvedValue({
+        id: "doc_anon",
+        ownerUserId: "anonymous",
+        status: "READY",
+        deletedAt: null,
+        storageKey: "uploads/documents/anonymous/doc_anon.pdf",
+        visibility: "PRIVATE",
+        variants: JSON.stringify({
+          inlineFile: {
+            mimeType: "application/pdf",
+            filename: "aadhaar.pdf",
+            base64: pdfBytes.toString("base64"),
+          },
+        }),
+      });
+
+      const anonRes = await getMediaFileHandler(
+        new NextRequest("http://localhost:3000/api/media/file/doc_anon"),
+        { params: Promise.resolve({ id: "doc_anon" }) }
+      );
+      expect(anonRes.status).toBe(200);
+      expect(anonRes.headers.get("Content-Type")).toBe("application/pdf");
+      expect(anonRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      const servedBuf = Buffer.from(await anonRes.arrayBuffer());
+      expect(servedBuf.equals(pdfBytes)).toBe(true);
+
+      // 2. Non-anonymous PRIVATE upload blocks unauthenticated and other tenants
+      mockPrisma.media.findUnique.mockResolvedValue({
+        id: "doc_priv",
+        ownerUserId: "tenant_u1",
+        status: "READY",
+        deletedAt: null,
+        storageKey: "uploads/documents/tenant_u1/doc_priv.pdf",
+        visibility: "PRIVATE",
+        variants: JSON.stringify({
+          inlineFile: { mimeType: "application/pdf", base64: pdfBytes.toString("base64") },
+        }),
+      });
+
+      mockSession.mockResolvedValue(null);
+      const unauthRes = await getMediaFileHandler(
+        new NextRequest("http://localhost:3000/api/media/file/doc_priv"),
+        { params: Promise.resolve({ id: "doc_priv" }) }
+      );
+      expect(unauthRes.status).toBe(401);
+
+      mockSession.mockResolvedValue({
+        userId: "tenant_other",
+        email: "other@staysphere.in",
+        name: "Other",
+        role: Role.CUSTOMER_TENANT,
+      });
+      const forbiddenRes = await getMediaFileHandler(
+        new NextRequest("http://localhost:3000/api/media/file/doc_priv"),
+        { params: Promise.resolve({ id: "doc_priv" }) }
+      );
+      expect(forbiddenRes.status).toBe(403);
+
+      mockSession.mockResolvedValue({
+        userId: "tenant_u1",
+        email: "t1@staysphere.in",
+        name: "Tenant One",
+        role: Role.CUSTOMER_TENANT,
+      });
+      const ownerRes = await getMediaFileHandler(
+        new NextRequest("http://localhost:3000/api/media/file/doc_priv"),
+        { params: Promise.resolve({ id: "doc_priv" }) }
+      );
+      expect(ownerRes.status).toBe(200);
+    });
+  });
+
+  describe("Tenant Full Registration, Admin KYC Queue & Create User Flows", () => {
+    it("validates Government ID numbers accurately per ID type", () => {
+      expect(validateGovernmentIdNumber("Aadhaar Card", "1234 5678 9012")).toBeNull();
+      expect(validateGovernmentIdNumber("Aadhaar Card", "12345")).toContain("12-digit");
+      expect(validateGovernmentIdNumber("PAN Card", "ABCDE1234F")).toBeNull();
+      expect(validateGovernmentIdNumber("PAN Card", "INVALID123")).toContain("PAN");
+      expect(validateGovernmentIdNumber("Passport", "Z1234567")).toBeNull();
+    });
+
+    it("rejects incomplete fullProfile tenant registration and persists all details + admin notification on valid submit", async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(null);
+
+      // Missing permanent address / guardian / ID doc when fullProfile: true -> 400
+      const badReq = new NextRequest("http://localhost:3000/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullProfile: true,
+          role: "CUSTOMER_TENANT",
+          name: "Priya Nair",
+          email: "priya@staysphere.in",
+          phone: "9876543210",
+          password: "Password@2026",
+          idProofType: "Aadhaar Card",
+          idProofNumber: "1234 5678 9012",
+          tcAccepted: true,
+        }),
+      });
+      const badRes = await registerHandler(badReq);
+      expect(badRes.status).toBe(400);
+
+      // Complete structured tenant submission -> 201 + notifies admin + claims anonymous doc media
+      const tx = mockPrisma.__tx;
+      tx.user.create.mockResolvedValue({
+        id: "tenant_u99",
+        name: "Priya Nair",
+        email: "priya@staysphere.in",
+        role: Role.CUSTOMER_TENANT,
+        isActive: false,
+      });
+      tx.tenantProfile.create.mockResolvedValue({ id: "tp_99" });
+      tx.media.updateMany.mockResolvedValue({ count: 1 });
+      tx.user.findMany.mockResolvedValue([{ id: "admin_1" }]);
+      tx.notification.createMany.mockResolvedValue({ count: 1 });
+      tx.auditLog.create.mockResolvedValue({});
+
+      const okReq = new NextRequest("http://localhost:3000/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullProfile: true,
+          role: "CUSTOMER_TENANT",
+          name: "Priya Nair",
+          email: "priya@staysphere.in",
+          phone: "9876543210",
+          password: "Password@2026",
+          dateOfBirth: "2001-05-14",
+          gender: "FEMALE",
+          occupation: "WORKING_PROFESSIONAL",
+          organizationName: "Infosys Bengaluru",
+          addressLine1: "42 MG Road, Shivaji Nagar",
+          addressLine2: "Near Central Mall",
+          city: "Pune",
+          state: "Maharashtra",
+          pincode: "411001",
+          emergencyContactName: "Ramesh Nair",
+          emergencyRelation: "PARENT",
+          emergencyContact: "9437111222",
+          foodPreference: "VEG",
+          idProofType: "Aadhaar Card",
+          idProofNumber: "1234 5678 9012",
+          idProofDocumentUrl: "/api/media/file/doc_aadhaar_99",
+          photoUrl: "/api/media/file/doc_photo_99",
+          tcAccepted: true,
+        }),
+      });
+      const okRes = await registerHandler(okReq);
+      expect(okRes.status).toBe(201);
+      expect(tx.tenantProfile.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: "tenant_u99",
+            addressLine1: "42 MG Road, Shivaji Nagar",
+            city: "Pune",
+            state: "Maharashtra",
+            pincode: "411001",
+            emergencyContactName: "Ramesh Nair",
+            occupation: "WORKING_PROFESSIONAL",
+            organizationName: "Infosys Bengaluru",
+            kycStatus: "PENDING",
+            isKycVerified: false,
+          }),
+        })
+      );
+      expect(tx.media.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ["doc_aadhaar_99", "doc_photo_99"] }, ownerUserId: "anonymous" },
+        data: { ownerUserId: "tenant_u99" },
+      });
+      expect(tx.notification.createMany).toHaveBeenCalled();
+    });
+
+    it("surfaces tenant address/guardian fields and auto-backfills pending tenants in GET /api/admin/kyc", async () => {
+      mockAuthUser.mockResolvedValue({
+        user: { userId: "admin_1", email: "admin@staysphere.in", name: "Admin", role: Role.SUPER_ADMIN },
+      });
+      mockPrisma.user.findMany
+        .mockResolvedValueOnce([]) // missing owners
+        .mockResolvedValueOnce([{ id: "tenant_missing_prof" }]); // missing pending tenant profile
+      mockPrisma.tenantProfile.create.mockResolvedValue({ id: "tp_backfill" });
+      mockPrisma.ownerProfile.findMany.mockResolvedValue([]);
+      mockPrisma.tenantProfile.findMany.mockResolvedValue([
+        {
+          id: "tp_1",
+          userId: "u_t1",
+          isKycVerified: false,
+          kycStatus: "PENDING",
+          dateOfBirth: new Date("2000-01-01"),
+          gender: "MALE",
+          occupation: "STUDENT",
+          organizationName: "NIT Surathkal",
+          addressLine1: "12 Beach Road",
+          addressLine2: null,
+          city: "Mangalore",
+          state: "Karnataka",
+          pincode: "575025",
+          emergencyContactName: "Suresh",
+          emergencyRelation: "PARENT",
+          emergencyContact: "+919876500001",
+          foodPreference: "VEG",
+          preferredMoveInDate: null,
+          photoUrl: null,
+          idProofType: "Aadhaar Card",
+          idProofNumber: "111122223333",
+          idProofDocumentUrl: "/api/media/file/doc_1",
+          tcAcceptedAt: new Date(),
+          tcVersion: "v1.0-2026",
+          rejectionReason: null,
+          user: { id: "u_t1", name: "Arjun", email: "arjun@example.com", phone: "+919876500000", isActive: false, createdAt: new Date() },
+          currentBed: null,
+          allocations: [],
+          createdAt: new Date(),
+        },
+      ]);
+
+      const res = await getAdminKycHandler(new NextRequest("http://localhost:3000/api/admin/kyc?type=ALL&status=ALL"));
+      expect(res.status).toBe(200);
+      expect(mockPrisma.tenantProfile.create).toHaveBeenCalledWith({
+        data: { userId: "tenant_missing_prof", isKycVerified: false, kycStatus: "PENDING" },
+      });
+      const json = await res.json();
+      expect(json.summary.pendingTenants).toBe(1);
+      expect(json.tenants[0].city).toBe("Mangalore");
+      expect(json.tenants[0].emergencyContactName).toBe("Suresh");
+    });
+
+    it("activates user and approves pending KYC atomically in PATCH /api/admin/users and creates complete tenant on behalf of user in POST /api/admin/users", async () => {
+      mockAuthUser.mockResolvedValue({
+        user: { userId: "admin_1", email: "admin@staysphere.in", name: "Admin", role: Role.SUPER_ADMIN },
+      });
+
+      // 1. Approve & activate via PATCH /api/admin/users
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: "u_pending",
+        isActive: false,
+        role: Role.CUSTOMER_TENANT,
+        name: "Arjun",
+        ownerProfile: null,
+        tenantProfile: { id: "tp_1", isKycVerified: false, kycStatus: "PENDING" },
+      });
+      const tx = mockPrisma.__tx;
+      tx.ownerProfile.updateMany.mockResolvedValue({ count: 0 });
+      tx.tenantProfile.updateMany.mockResolvedValue({ count: 1 });
+      tx.user.update.mockResolvedValue({
+        id: "u_pending",
+        name: "Arjun",
+        email: "arjun@example.com",
+        role: Role.CUSTOMER_TENANT,
+        isActive: true,
+      });
+      mockPrisma.notification.create.mockResolvedValue({});
+      mockPrisma.auditLog.create.mockResolvedValue({});
+
+      const patchRes = await patchAdminUserHandler(
+        new NextRequest("http://localhost:3000/api/admin/users", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId: "u_pending", isActive: true, approveKyc: true }),
+        })
+      );
+      expect(patchRes.status).toBe(200);
+      expect(tx.tenantProfile.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId: "u_pending" },
+          data: expect.objectContaining({ isKycVerified: true, kycStatus: "APPROVED" }),
+        })
+      );
+
+      // 2. Admin Create User on behalf of resident via POST /api/admin/users
+      mockPrisma.user.findFirst.mockResolvedValue(null);
+      tx.user.create.mockResolvedValue({
+        id: "u_admin_created",
+        name: "Kiran Verma",
+        email: "kiran@example.com",
+        phone: "+919988776655",
+        role: Role.CUSTOMER_TENANT,
+        isActive: true,
+        createdAt: new Date(),
+      });
+      tx.tenantProfile.create.mockResolvedValue({ id: "tp_admin" });
+      tx.media.updateMany.mockResolvedValue({ count: 1 });
+
+      const createRes = await createAdminUserHandler(
+        new NextRequest("http://localhost:3000/api/admin/users", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: "Kiran Verma",
+            email: "kiran@example.com",
+            phone: "9988776655",
+            password: "StayPassword@2026",
+            role: "CUSTOMER_TENANT",
+            activateImmediately: true,
+            verifyKycImmediately: true,
+            sendCredentialsEmail: false,
+            addressLine1: "88 Civil Lines",
+            city: "Jaipur",
+            state: "Rajasthan",
+            pincode: "302006",
+            emergencyContactName: "Mohan Verma",
+            emergencyRelation: "PARENT",
+            emergencyContact: "9829012345",
+            occupation: "STUDENT",
+            organizationName: "MNIT Jaipur",
+            idProofType: "Aadhaar Card",
+            idProofNumber: "555566667777",
+            idProofDocumentUrl: "/api/media/file/doc_kiran",
+          }),
+        })
+      );
+      expect(createRes.status).toBe(201);
+      const createdJson = await createRes.json();
+      expect(createdJson.success).toBe(true);
+      expect(tx.tenantProfile.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: "u_admin_created",
+            city: "Jaipur",
+            pincode: "302006",
+            isKycVerified: true,
+            kycStatus: "APPROVED",
+          }),
+        })
+      );
+    });
   });
 });

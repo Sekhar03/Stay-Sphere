@@ -1060,9 +1060,16 @@ export default function TenantDashboard() {
                             </span>
                           </div>
                           <div className="p-2.5 rounded-xl bg-white border border-slate-200 flex flex-col justify-between">
-                            <span className="text-slate-500">Emergency Contact</span>
+                            <span className="text-slate-500">Emergency Guardian</span>
                             <span className="font-bold text-slate-900 mt-1 truncate">
-                              {profile?.emergencyContact || <span className="text-slate-400 font-normal">Not provided</span>}
+                              {profile?.emergencyContactName ? `${profile.emergencyContactName} (${profile.emergencyRelation || "Guardian"})` : ""}
+                              {profile?.emergencyContact ? ` · ${profile.emergencyContact}` : (!profile?.emergencyContactName ? <span className="text-slate-400 font-normal">Not provided</span> : "")}
+                            </span>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-white border border-slate-200 flex flex-col justify-between">
+                            <span className="text-slate-500">Permanent Address</span>
+                            <span className="font-bold text-slate-900 mt-1 truncate">
+                              {profile?.city ? `${profile.city}${profile.state ? `, ${profile.state}` : ""}${profile.pincode ? ` - ${profile.pincode}` : ""}` : <span className="text-slate-400 font-normal">Not provided</span>}
                             </span>
                           </div>
                           <div className="p-2.5 rounded-xl bg-white border border-slate-200 flex flex-col justify-between">
@@ -1075,12 +1082,6 @@ export default function TenantDashboard() {
                               ) : (
                                 <span className="text-slate-400 font-normal">No file linked</span>
                               )}
-                            </span>
-                          </div>
-                          <div className="p-2.5 rounded-xl bg-white border border-slate-200 flex flex-col justify-between">
-                            <span className="text-slate-500">Admin Clearance</span>
-                            <span className={`font-bold mt-1 ${profile?.isKycVerified ? "text-emerald-600" : "text-amber-600"}`}>
-                              {profile?.isKycVerified ? "Verified & Active" : "Pending Approval"}
                             </span>
                           </div>
                         </div>

@@ -354,8 +354,9 @@ async function executeQuery<T>(
   } catch (err) {
     if (!isDatabaseConnectivityError(err)) throw err;
 
-    // Retry once on the active client in case a pooled Neon/PostgreSQL socket closed while idle
+    // Retry once after brief backoff in case a pooled Neon/PostgreSQL socket is waking from cold start
     try {
+      await new Promise((resolve) => setTimeout(resolve, 350));
       const retryResult = await delegate[methodKey](...args) as T;
       if (isWrite && isOnPrimary && didActuallyMutate(methodKey, retryResult)) {
         recordDbMutation();
@@ -407,12 +408,25 @@ async function executeDirectMethod(prop: string, args: unknown[]): Promise<unkno
   } catch (err) {
     if (!isDatabaseConnectivityError(err)) throw err;
 
-    if (isOnPrimary && secondaryClient) {
-      triggerFailover(err, isWrite);
-      if (isWrite) throw writeRejectedError();
+    if (isOnPrimary) {
+      await new Promise((r) => setTimeout(r, 350));
+      try {
+        const retryResult = await fn.apply(active, args);
+        if (isWrite) {
+          recordDbMutation();
+        }
+        return retryResult;
+      } catch (retryErr) {
+        if (!isDatabaseConnectivityError(retryErr)) throw retryErr;
+        if (secondaryClient) {
+          triggerFailover(retryErr, isWrite);
+          if (isWrite) throw writeRejectedError();
 
-      const secFn = (secondaryClient as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[prop];
-      return await secFn.apply(secondaryClient, args);
+          const secFn = (secondaryClient as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[prop];
+          return await secFn.apply(secondaryClient, args);
+        }
+        throw retryErr;
+      }
     }
 
     throw err;

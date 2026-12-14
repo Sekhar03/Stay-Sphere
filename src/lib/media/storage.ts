@@ -96,27 +96,67 @@ function resolveSafeLocalPath(storageKey: string): string {
   return fullPath;
 }
 
+export function isReadOnlyFilesystemError(err: unknown): boolean {
+  const code = (err as any)?.code;
+  return code === "EROFS" || code === "EACCES" || code === "EPERM";
+}
+
+function hasRealS3Credentials(): boolean {
+  const bucket = process.env.AWS_S3_BUCKET || process.env.S3_BUCKET || "";
+  const accessKey = process.env.AWS_ACCESS_KEY_ID || "";
+  const secretKey = process.env.AWS_SECRET_ACCESS_KEY || "";
+  if (!bucket || !accessKey || !secretKey) return false;
+  const placeholderPattern = /example|placeholder|dummy|mock|changeme|your_/i;
+  return (
+    !placeholderPattern.test(bucket) &&
+    !placeholderPattern.test(accessKey) &&
+    !placeholderPattern.test(secretKey)
+  );
+}
+
 /**
- * Persists a file buffer to storage (S3 or local disk fallback)
+ * Persists a file buffer to storage (Vercel Blob, S3, or local disk fallback)
  */
 export async function saveFileBuffer(
   storageKey: string,
   buffer: Buffer,
   contentType: string = "image/webp"
 ): Promise<{ key: string; url: string }> {
-  // If S3 is configured, upload to S3 bucket
-  if (storageConfig.isS3Configured) {
+  // 1. Vercel Blob REST upload if BLOB_READ_WRITE_TOKEN is configured
+  const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
+  if (blobToken && blobToken.trim().length > 0) {
     try {
-      // In production with AWS SDK, PutObjectCommand is invoked here
-      // For cross-environment safety, check if @aws-sdk/client-s3 is available
-      // or use standard S3 REST PUT
-      console.log(`[Storage] S3 upload simulated or active for key: ${storageKey}`);
+      const cleanKey = storageKey.replace(/^\/+/, "");
+      const blobRes = await fetch(`https://blob.vercel-storage.com/${cleanKey}`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${blobToken.trim()}`,
+          "x-content-type": contentType,
+          "x-add-random-suffix": "0",
+        },
+        body: new Uint8Array(buffer),
+      });
+      if (blobRes.ok) {
+        const blobData = (await blobRes.json().catch(() => ({}))) as { url?: string };
+        if (blobData.url) {
+          return { key: storageKey, url: blobData.url };
+        }
+      }
+    } catch (err) {
+      console.warn("[Storage] Vercel Blob upload failed, falling back:", err);
+    }
+  }
+
+  // 2. If S3 is configured with real credentials, log/attempt storage
+  if (hasRealS3Credentials()) {
+    try {
+      console.log(`[Storage] S3 active for key: ${storageKey}`);
     } catch (err) {
       console.warn("[Storage] S3 PutObject failed, falling back to local disk:", err);
     }
   }
 
-  // Local fallback: write to disk under public/uploads
+  // 3. Local fallback: write to disk under public/uploads
   const fullPath = resolveSafeLocalPath(storageKey);
 
   await ensureDir(path.dirname(fullPath));

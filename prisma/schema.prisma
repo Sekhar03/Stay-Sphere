@@ -92,27 +92,40 @@ model OwnerProfile {
 }
 
 model TenantProfile {
-  id                  String             @id @default(cuid())
-  userId              String             @unique
-  emergencyContact    String?
-  idProofType         String?
-  idProofNumber       String?
-  idProofDocumentUrl  String?
-  photoUrl            String?
-  tcAcceptedAt        DateTime?
-  tcAcceptedIp        String?
-  tcVersion           String?
-  kycStatus           String             @default("PENDING")
-  isKycVerified       Boolean            @default(false)
-  rejectionReason     String?
-  currentBedId        String?            @unique
-  currentBed          Bed?               @relation("CurrentTenantBed", fields: [currentBedId], references: [id])
-  allocations         TenantAllocation[]
-  rentSchedules       RentSchedule[]
-  invoices            Invoice[]
-  user                User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt           DateTime           @default(now())
-  updatedAt           DateTime           @updatedAt
+  id                   String             @id @default(cuid())
+  userId               String             @unique
+  dateOfBirth          DateTime?
+  gender               String?            // MALE | FEMALE | OTHER | PREFER_NOT_TO_SAY
+  occupation           String?            // STUDENT | WORKING_PROFESSIONAL | SELF_EMPLOYED | OTHER
+  organizationName     String?
+  emergencyContactName String?
+  emergencyRelation    String?            // PARENT | GUARDIAN | SPOUSE | SIBLING | FRIEND | OTHER
+  emergencyContact     String?
+  addressLine1         String?
+  addressLine2         String?
+  city                 String?
+  state                String?
+  pincode              String?
+  foodPreference       String?            // VEG | NON_VEG | EGGETARIAN | JAIN | VEGAN | FLEXIBLE
+  preferredMoveInDate  DateTime?
+  idProofType          String?
+  idProofNumber        String?
+  idProofDocumentUrl   String?
+  photoUrl             String?
+  tcAcceptedAt         DateTime?
+  tcAcceptedIp         String?
+  tcVersion            String?
+  kycStatus            String             @default("PENDING")
+  isKycVerified        Boolean            @default(false)
+  rejectionReason      String?
+  currentBedId         String?            @unique
+  currentBed           Bed?               @relation("CurrentTenantBed", fields: [currentBedId], references: [id])
+  allocations          TenantAllocation[]
+  rentSchedules        RentSchedule[]
+  invoices             Invoice[]
+  user                 User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
 }
 
 // -------------------------------------------------------------
