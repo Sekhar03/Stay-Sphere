@@ -20,11 +20,13 @@ const {
   const makeModel = () => ({
     findFirst: vi.fn(),
     findUnique: vi.fn(),
+    findUniqueOrThrow: vi.fn(),
     findMany: vi.fn(),
     create: vi.fn(),
     createMany: vi.fn(),
     update: vi.fn(),
     updateMany: vi.fn(),
+    deleteMany: vi.fn(),
     count: vi.fn(),
     groupBy: vi.fn(),
   });
@@ -37,6 +39,10 @@ const {
     notification: makeModel(),
     emailLog: makeModel(),
     pGProperty: makeModel(),
+    room: makeModel(),
+    amenity: makeModel(),
+    propertyMedia: makeModel(),
+    propertyAmenity: makeModel(),
     payment: makeModel(),
     booking: makeModel(),
     bed: makeModel(),
@@ -134,7 +140,12 @@ import {
   getAccountRejectionTemplate,
 } from "@/lib/email/mailer";
 import { settleSuccessfulPayment } from "@/lib/payments/settlePayment";
-import { GET as getProperties } from "@/app/api/properties/route";
+import {
+  GET as getProperties,
+  POST as createPropertyHandler,
+} from "@/app/api/properties/route";
+import { PATCH as patchPropertyHandler } from "@/app/api/properties/[id]/route";
+import { POST as verifyPropertyHandler } from "@/app/api/admin/properties/[id]/verify/route";
 import { POST as createPaymentOrder } from "@/app/api/payments/create-order/route";
 import { PATCH as patchBooking } from "@/app/api/bookings/route";
 import { hashPassword } from "@/lib/auth/jwt";
@@ -962,6 +973,263 @@ describe("Regression Suite: Core Process Flows & Bug Fixes", () => {
             pincode: "302006",
             isKycVerified: true,
             kycStatus: "APPROVED",
+          }),
+        })
+      );
+    });
+  });
+
+  describe("Regression Suite: Property Rooms, AC, Visibility & Approval Pipeline", () => {
+    it("creates property + rooms + beds + AC atomically via POST /api/properties and notifies admins", async () => {
+      mockAuthUser.mockResolvedValue({
+        user: { userId: "owner_u1", email: "owner@staysphere.in", name: "Vikram Host", role: Role.PG_OWNER },
+      });
+      mockPrisma.ownerProfile.findUnique.mockResolvedValue({ id: "op_1", userId: "owner_u1", isKycVerified: true });
+      mockPrisma.amenity.findMany.mockResolvedValue([{ id: "am_wifi" }]);
+
+      const tx = mockPrisma.__tx;
+      tx.pGProperty.create.mockResolvedValue({ id: "prop_new_1" });
+      tx.room.create
+        .mockResolvedValueOnce({ id: "rm_101" })
+        .mockResolvedValueOnce({ id: "rm_102" });
+      tx.bed.createMany.mockResolvedValue({ count: 2 });
+      tx.pGProperty.findUniqueOrThrow.mockResolvedValue({
+        id: "prop_new_1",
+        slug: "emerald-stay-abc",
+        name: "Emerald Stay",
+        verificationStatus: "PENDING_VERIFICATION",
+        isPublished: false,
+        startingRent: 8000,
+        rooms: [
+          { id: "rm_101", roomNumber: "101", hasAirCondition: true, beds: [{ bedNumber: "A" }, { bedNumber: "B" }] },
+          { id: "rm_102", roomNumber: "102", hasAirCondition: false, beds: [{ bedNumber: "A" }, { bedNumber: "B" }, { bedNumber: "C" }] },
+        ],
+      });
+      mockPrisma.user.findMany.mockResolvedValue([{ id: "admin_1" }]);
+      mockPrisma.notification.createMany.mockResolvedValue({ count: 2 });
+
+      const req = new NextRequest("http://localhost:3000/api/properties", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Emerald Stay",
+          description: "Comfortable student PG with AC and non-AC double and triple sharing rooms.",
+          propertyType: "PG",
+          genderPreference: "COED",
+          foodOption: "THREE_MEALS",
+          menuItems: { breakfast: ["Idli", "Poha"] },
+          startingRent: 10000,
+          securityDeposit: 15000,
+          address: {
+            addressLine1: "42 Indiranagar 100ft Rd",
+            locality: "Indiranagar",
+            city: "Bangalore",
+            state: "Karnataka",
+            pincode: "560038",
+            latitude: 12.9716,
+            longitude: 77.6412,
+          },
+          amenityIds: ["am_wifi"],
+          images: ["https://cdn.example.com/pg-cover.jpg"],
+          rooms: [
+            {
+              roomNumber: "101",
+              floorNumber: 1,
+              sharingType: "DOUBLE",
+              bedCount: 2,
+              monthlyRent: 9500,
+              securityDeposit: 15000,
+              hasAttachedBath: true,
+              hasBalcony: false,
+              hasAirCondition: true,
+            },
+            {
+              roomNumber: "102",
+              floorNumber: 1,
+              sharingType: "TRIPLE",
+              bedCount: 3,
+              monthlyRent: 8000,
+              securityDeposit: 12000,
+              hasAttachedBath: false,
+              hasBalcony: true,
+              hasAirCondition: false,
+            },
+          ],
+        }),
+      });
+
+      const res = await createPropertyHandler(req);
+      expect(res.status).toBe(201);
+      const body = await res.json();
+      expect(body.approvalRequired).toBe(true);
+      expect(tx.pGProperty.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            startingRent: 8000,
+            isPublished: false,
+            verificationStatus: "PENDING_VERIFICATION",
+          }),
+        })
+      );
+      expect(tx.room.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ roomNumber: "101", hasAirCondition: true, hasAttachedBath: true }),
+        })
+      );
+      expect(tx.room.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ roomNumber: "102", hasAirCondition: false, hasBalcony: true }),
+        })
+      );
+      expect(tx.bed.createMany).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.notification.createMany).toHaveBeenCalled();
+    });
+
+    it("rejects duplicate room numbers cleanly in POST /api/properties", async () => {
+      mockAuthUser.mockResolvedValue({
+        user: { userId: "owner_u1", email: "owner@staysphere.in", name: "Vikram Host", role: Role.PG_OWNER },
+      });
+      mockPrisma.ownerProfile.findUnique.mockResolvedValue({ id: "op_1", userId: "owner_u1" });
+
+      const req = new NextRequest("http://localhost:3000/api/properties", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Duplicate Room Stay",
+          description: "Testing duplicate room number detection across configured rooms.",
+          genderPreference: "BOYS",
+          startingRent: 8500,
+          securityDeposit: 12000,
+          address: {
+            addressLine1: "12 MG Road",
+            locality: "Koramangala",
+            city: "Bangalore",
+            state: "Karnataka",
+            pincode: "560034",
+            latitude: 12.9352,
+            longitude: 77.6245,
+          },
+          images: ["https://cdn.example.com/pg.jpg"],
+          rooms: [
+            { roomNumber: "101", floorNumber: 1, sharingType: "DOUBLE", bedCount: 2, monthlyRent: 8500 },
+            { roomNumber: "101", floorNumber: 1, sharingType: "SINGLE", bedCount: 1, monthlyRent: 11000 },
+          ],
+        }),
+      });
+
+      const res = await createPropertyHandler(req);
+      expect(res.status).toBe(400);
+      const data = await res.json();
+      expect(data.error).toContain("Duplicate room number");
+    });
+
+    it("filters public properties by hasAirCondition + sharing without exposing unapproved properties", async () => {
+      mockSession.mockResolvedValue(null);
+      mockPrisma.pGProperty.count.mockResolvedValue(0);
+      mockPrisma.pGProperty.findMany.mockResolvedValue([]);
+
+      const req = new NextRequest(
+        "http://localhost:3000/api/properties?city=Bangalore&sharing=DOUBLE&hasAirCondition=true&hasAttachedBath=true"
+      );
+      const res = await getProperties(req);
+      expect(res.status).toBe(200);
+      expect(mockPrisma.pGProperty.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            isPublished: true,
+            verificationStatus: "APPROVED",
+            rooms: {
+              some: {
+                isActive: true,
+                sharingType: "DOUBLE",
+                hasAirCondition: true,
+                hasAttachedBath: true,
+              },
+            },
+          }),
+        })
+      );
+    });
+
+    it("allows owner to resubmit rejected property via PATCH and sends owner notification on Admin verify", async () => {
+      // 1. Owner edits & resubmits rejected property
+      mockAuthUser.mockResolvedValue({
+        user: { userId: "owner_u1", email: "owner@staysphere.in", name: "Vikram Host", role: Role.PG_OWNER },
+      });
+      mockPrisma.pGProperty.findUnique
+        .mockResolvedValueOnce({
+          id: "prop_1",
+          slug: "emerald-stay",
+          name: "Emerald Stay",
+          verificationStatus: "REJECTED",
+          owner: { userId: "owner_u1" },
+        })
+        .mockResolvedValueOnce({
+          id: "prop_1",
+          name: "Emerald Stay Updated",
+          verificationStatus: "PENDING_VERIFICATION",
+          isPublished: false,
+        });
+      const tx = mockPrisma.__tx;
+      tx.pGProperty.update.mockResolvedValue({ id: "prop_1" });
+      mockPrisma.user.findMany.mockResolvedValue([{ id: "admin_1" }]);
+      mockPrisma.notification.createMany.mockResolvedValue({ count: 1 });
+
+      const patchRes = await patchPropertyHandler(
+        new NextRequest("http://localhost:3000/api/properties/prop_1", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: "Emerald Stay Updated",
+            description: "Updated property listing details with verified floor photos and room inventory.",
+            resubmit: true,
+          }),
+        }),
+        { params: Promise.resolve({ id: "prop_1" }) }
+      );
+      expect(patchRes.status).toBe(200);
+      expect(tx.pGProperty.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            verificationStatus: "PENDING_VERIFICATION",
+            isPublished: false,
+            rejectionReason: null,
+          }),
+        })
+      );
+
+      // 2. Super Admin approves property -> publishes & notifies owner
+      mockAuthUser.mockResolvedValue({
+        user: { userId: "admin_1", email: "admin@staysphere.in", name: "Admin", role: Role.SUPER_ADMIN },
+      });
+      mockPrisma.pGProperty.findUnique.mockResolvedValue({
+        id: "prop_1",
+        slug: "emerald-stay",
+        name: "Emerald Stay Updated",
+        owner: { userId: "owner_u1" },
+      });
+      mockPrisma.pGProperty.update.mockResolvedValue({
+        id: "prop_1",
+        verificationStatus: "APPROVED",
+        isPublished: true,
+      });
+      mockPrisma.auditLog.create.mockResolvedValue({});
+      mockPrisma.notification.create.mockResolvedValue({});
+
+      const verifyRes = await verifyPropertyHandler(
+        new NextRequest("http://localhost:3000/api/admin/properties/prop_1/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "APPROVE" }),
+        }),
+        { params: Promise.resolve({ id: "prop_1" }) }
+      );
+      expect(verifyRes.status).toBe(200);
+      expect(mockPrisma.notification.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: "owner_u1",
+            title: "Property Approved & Live!",
           }),
         })
       );

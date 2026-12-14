@@ -144,6 +144,7 @@ export async function POST(req: NextRequest) {
       agreementSigned,
       policeVerificationStatus,
       emergencyContact,
+      permanentAddress,
     } = body;
 
     if (!name || (!email && !phone) || !bedId) {
@@ -268,11 +269,16 @@ export async function POST(req: NextRequest) {
         where: { userId: txUser.id },
       });
 
+      const trimmedIdProof = typeof idProofNumber === "string" ? idProofNumber.trim() : "";
+      const trimmedEmergency = typeof emergencyContact === "string" ? emergencyContact.trim() : "";
+      const trimmedAddress = typeof permanentAddress === "string" ? permanentAddress.trim() : "";
+
       const kycData = {
         currentBedId: targetBed.id,
-        emergencyContact: emergencyContact || null,
+        ...(trimmedEmergency ? { emergencyContact: trimmedEmergency } : {}),
+        ...(trimmedAddress ? { permanentAddress: trimmedAddress } : {}),
         idProofType: idProofType || "Aadhaar Card",
-        idProofNumber: idProofNumber || `DOC-${Math.floor(100000 + Math.random() * 900000)}`,
+        idProofNumber: trimmedIdProof || `DOC-${Math.floor(100000 + Math.random() * 900000)}`,
         idProofDocumentUrl: idProofDocumentUrl || "/docs/tenant_id.pdf",
         isKycVerified: false,
       };

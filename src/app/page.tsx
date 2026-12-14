@@ -176,6 +176,7 @@ export default function HomePage() {
   const [food, setFood] = useState("");
   const [sortBy, setSortBy] = useState("createdAt");
   const [hasTourOnly, setHasTourOnly] = useState(false);
+  const [hasAcOnly, setHasAcOnly] = useState(false);
 
   // Pagination state
   const [page, setPage] = useState(1);
@@ -516,6 +517,8 @@ export default function HomePage() {
         if (sb !== null) setSortBy(sb);
         const ht = sp.get("hasTour");
         if (ht === "true") setHasTourOnly(true);
+        const ac = sp.get("hasAirCondition");
+        if (ac === "true") setHasAcOnly(true);
       }
     };
 
@@ -541,10 +544,11 @@ export default function HomePage() {
     if (food) sp.set("food", food);
     if (sortBy && sortBy !== "createdAt") sp.set("sortBy", sortBy);
     if (hasTourOnly) sp.set("hasTour", "true");
+    if (hasAcOnly) sp.set("hasAirCondition", "true");
     const qs = sp.toString();
     const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     window.history.replaceState(null, "", nextUrl);
-  }, [city, locality, propertyType, gender, maxPrice, sharing, food, sortBy, hasTourOnly]);
+  }, [city, locality, propertyType, gender, maxPrice, sharing, food, sortBy, hasTourOnly, hasAcOnly]);
 
   // ── In-memory SWR cache: key → list + pagination ─────────────────────────
   const cacheRef = React.useRef<
@@ -563,6 +567,7 @@ export default function HomePage() {
     if (food) params.append("food", food);
     if (sortBy) params.append("sortBy", sortBy);
     if (hasTourOnly) params.append("hasTour", "true");
+    if (hasAcOnly) params.append("hasAirCondition", "true");
     if (targetPage > 1) params.append("page", String(targetPage));
     return params;
   };
@@ -571,7 +576,7 @@ export default function HomePage() {
     setPage(1);
     fetchProperties(1);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [city, locality, propertyType, gender, maxPrice, sharing, food, sortBy, hasTourOnly]);
+  }, [city, locality, propertyType, gender, maxPrice, sharing, food, sortBy, hasTourOnly, hasAcOnly]);
 
   const fetchProperties = async (targetPage = 1) => {
     const params = buildFilterParams(targetPage);
@@ -679,6 +684,7 @@ export default function HomePage() {
     setFood("");
     setSortBy("createdAt");
     setHasTourOnly(false);
+    setHasAcOnly(false);
     setShortlistOnly(false);
     setLandmarkId("");
   };
@@ -907,6 +913,15 @@ export default function HomePage() {
                 />
                 <span className="font-medium">360° Virtual Tour</span>
               </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={hasAcOnly}
+                  onChange={(e) => setHasAcOnly(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-[#0071e3] focus:ring-[#0071e3]"
+                />
+                <span className="font-medium">AC Rooms</span>
+              </label>
             </div>
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
@@ -934,7 +949,7 @@ export default function HomePage() {
                   ]}
                 />
               </div>
-              {(localityInput || gender || maxPrice || sharing || food || hasTourOnly || landmarkId || sortBy !== "createdAt" || propertyType) && (
+              {(localityInput || gender || maxPrice || sharing || food || hasTourOnly || hasAcOnly || landmarkId || sortBy !== "createdAt" || propertyType) && (
                 <button
                   type="button"
                   onClick={handleResetFilters}
@@ -1078,6 +1093,7 @@ export default function HomePage() {
                 maxPrice && `Max ₹${Number(maxPrice).toLocaleString("en-IN")}`,
                 sharing && `Sharing: ${titleCase(sharing)}`,
                 hasTourOnly && "360° Tour",
+                hasAcOnly && "AC Rooms",
               ]
                 .filter(Boolean)
                 .join(" · ") || undefined

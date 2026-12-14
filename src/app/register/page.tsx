@@ -42,6 +42,7 @@ import {
 } from "lucide-react";
 import MediaUploader, { UploadedMediaItem } from "@/components/media/MediaUploader";
 import DocumentUploader from "@/components/ui/DocumentUploader";
+import { RoomBuilderSection, RoomConfigItem } from "@/components/property/RoomBuilderSection";
 import { validateGovernmentIdNumber } from "@/lib/validators";
 
 const INDIAN_STATES = [
@@ -255,19 +256,7 @@ function RegisterForm() {
     hasBalcony: boolean;
     hasAirCondition: boolean;
   };
-  const [rooms, setRooms] = useState<RoomConfig[]>([]);
-  const [showAddRoom, setShowAddRoom] = useState(false);
-  const [addRoomForm, setAddRoomForm] = useState<RoomConfig>({
-    roomNumber: "",
-    floorNumber: 0,
-    sharingType: "DOUBLE",
-    bedCount: 2,
-    monthlyRent: 8500,
-    securityDeposit: 15000,
-    hasAttachedBath: false,
-    hasBalcony: false,
-    hasAirCondition: false,
-  });
+  const [rooms, setRooms] = useState<RoomConfigItem[]>([]);
 
   // Food Menu Configuration (Owner Step 3 - if food is available)
   const [menuItems, setMenuItems] = useState<{
@@ -320,44 +309,6 @@ function RegisterForm() {
     );
   };
 
-
-  // Add a room
-  const handleAddRoom = () => {
-    if (!addRoomForm.roomNumber.trim()) return;
-    setRooms((prev) => [...prev, { ...addRoomForm, roomNumber: addRoomForm.roomNumber.trim() }]);
-    setAddRoomForm({
-      roomNumber: "",
-      floorNumber: 0,
-      sharingType: "DOUBLE",
-      bedCount: 2,
-      monthlyRent: startingRent || 8500,
-      securityDeposit: securityDeposit || 15000,
-      hasAttachedBath: false,
-      hasBalcony: false,
-      hasAirCondition: false,
-    });
-    setShowAddRoom(false);
-  };
-
-  // Remove a room
-  const handleRemoveRoom = (index: number) => {
-    setRooms((prev) => prev.filter((_, i) => i !== index));
-  };
-
-  const sharingTypeLabel: Record<string, string> = {
-    SINGLE: "Single (1 bed)",
-    DOUBLE: "Double (2 beds)",
-    TRIPLE: "Triple (3 beds)",
-    FOUR_PLUS: "4+ Sharing",
-  };
-
-  const floorLabel = (n: number) => {
-    if (n === 0) return "Ground Floor";
-    if (n === 1) return "1st Floor";
-    if (n === 2) return "2nd Floor";
-    if (n === 3) return "3rd Floor";
-    return `${n}th Floor`;
-  };
 
   // Dish handlers
   const handleAddDish = (meal: "breakfast" | "lunch" | "dinner" | "snacks") => {
@@ -1959,196 +1910,16 @@ function RegisterForm() {
             </div>
           </div>
 
-          {/* Section 4: Room & Bed Configuration */}
-          <div className="space-y-3 pt-2">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-1">
-              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                <BedDouble className="w-4 h-4 text-indigo-600" />
-                4. Room &amp; Bed Configuration
-                {rooms.length > 0 && (
-                  <span className="ml-1 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold px-2 py-0.5">
-                    {rooms.length} room{rooms.length !== 1 ? "s" : ""}
-                  </span>
-                )}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowAddRoom((v) => !v)}
-                className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-              >
-                {showAddRoom ? <ChevronUp className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                {showAddRoom ? "Cancel" : "Add Room"}
-              </button>
-            </div>
-
-            {/* Configured rooms list */}
-            {rooms.length > 0 && (
-              <div className="space-y-2">
-                {rooms.map((room, idx) => (
-                  <div
-                    key={idx}
-                    className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3.5 py-2.5"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                        <span className="text-xs font-bold text-slate-900">Room {room.roomNumber}</span>
-                        <span className="rounded-md bg-indigo-600 text-white text-[10px] font-bold px-2 py-0.5">
-                          {floorLabel(room.floorNumber)}
-                        </span>
-                        <span className="rounded-md bg-blue-100 text-blue-800 text-[10px] font-semibold px-2 py-0.5">
-                          {sharingTypeLabel[room.sharingType] || room.sharingType}
-                        </span>
-                        <span className="rounded-md bg-emerald-100 text-emerald-700 text-[10px] font-semibold px-2 py-0.5">
-                          {room.bedCount} bed{room.bedCount !== 1 ? "s" : ""}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-2 text-[10px] text-slate-600">
-                        <span>&#8377;{room.monthlyRent.toLocaleString("en-IN")}/mo</span>
-                        <span>Deposit: &#8377;{room.securityDeposit.toLocaleString("en-IN")}</span>
-                        {room.hasAttachedBath && <span className="text-teal-600 font-semibold">Attached Bath</span>}
-                        {room.hasBalcony && <span className="text-sky-600 font-semibold">Balcony</span>}
-                        {room.hasAirCondition && <span className="text-blue-600 font-semibold">AC</span>}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveRoom(idx)}
-                      className="p-1.5 rounded-lg hover:bg-rose-100 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Add Room Form */}
-            {showAddRoom && (
-              <div className="rounded-xl border border-indigo-200 bg-white p-4 space-y-3 shadow-sm">
-                <p className="text-xs font-bold text-indigo-800 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5" /> New Room Details
-                </p>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Room No. *</label>
-                    <input
-                      type="text"
-                      value={addRoomForm.roomNumber}
-                      onChange={(e) => setAddRoomForm((f) => ({ ...f, roomNumber: e.target.value }))}
-                      placeholder="101, 201, A1..."
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:border-indigo-400"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Floor</label>
-                    <select
-                      value={addRoomForm.floorNumber}
-                      onChange={(e) => setAddRoomForm((f) => ({ ...f, floorNumber: Number(e.target.value) }))}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900"
-                    >
-                      <option value={0}>Ground Floor</option>
-                      <option value={1}>1st Floor</option>
-                      <option value={2}>2nd Floor</option>
-                      <option value={3}>3rd Floor</option>
-                      <option value={4}>4th Floor</option>
-                      <option value={5}>5th Floor</option>
-                      <option value={6}>6th Floor+</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Occupancy Type</label>
-                    <select
-                      value={addRoomForm.sharingType}
-                      onChange={(e) => {
-                        const st = e.target.value as "SINGLE" | "DOUBLE" | "TRIPLE" | "FOUR_PLUS";
-                        const autoCount = st === "SINGLE" ? 1 : st === "DOUBLE" ? 2 : st === "TRIPLE" ? 3 : 4;
-                        setAddRoomForm((f) => ({ ...f, sharingType: st, bedCount: autoCount }));
-                      }}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900"
-                    >
-                      <option value="SINGLE">Single Occupancy</option>
-                      <option value="DOUBLE">Double Sharing</option>
-                      <option value="TRIPLE">Triple Sharing</option>
-                      <option value="FOUR_PLUS">4+ Sharing</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">No. of Beds</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={addRoomForm.bedCount}
-                      onChange={(e) => setAddRoomForm((f) => ({ ...f, bedCount: Number(e.target.value) }))}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-900"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Monthly Rent (&#8377;)</label>
-                    <input
-                      type="number"
-                      value={addRoomForm.monthlyRent}
-                      onChange={(e) => setAddRoomForm((f) => ({ ...f, monthlyRent: Number(e.target.value) }))}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Security Deposit (&#8377;)</label>
-                    <input
-                      type="number"
-                      value={addRoomForm.securityDeposit}
-                      onChange={(e) => setAddRoomForm((f) => ({ ...f, securityDeposit: Number(e.target.value) }))}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-900"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-3">
-                  {(
-                    [
-                      { key: "hasAttachedBath", label: "Attached Bathroom", emoji: "" },
-                      { key: "hasBalcony", label: "Balcony", emoji: "" },
-                      { key: "hasAirCondition", label: "Air Conditioning", emoji: "" },
-                    ] as const
-                  ).map(({ key, label, emoji }) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setAddRoomForm((f) => ({ ...f, [key]: !f[key] }))}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer ${
-                        addRoomForm[key]
-                          ? "border-indigo-500 bg-indigo-50 text-indigo-800"
-                          : "border-slate-200 bg-slate-50 text-slate-600"
-                      }`}
-                    >
-                      <span>{emoji}</span>
-                      <span>{label}</span>
-                      {addRoomForm[key] && <Check className="w-3 h-3 text-indigo-600" />}
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleAddRoom}
-                  disabled={!addRoomForm.roomNumber.trim()}
-                  className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Room {addRoomForm.roomNumber ? `"${addRoomForm.roomNumber}"` : ""}
-                </button>
-              </div>
-            )}
-
-            {rooms.length === 0 && !showAddRoom && (
-              <p className="rounded-xl border border-dashed border-slate-200 py-4 text-center text-[11px] text-slate-400">
-                No rooms configured yet — click <strong>Add Room</strong> above to configure individual rooms, beds, floor &amp; amenities, or leave blank for a default single room.
-              </p>
-            )}
+          {/* Section 4: Room, Bed & AC Configuration */}
+          <div className="pt-2">
+            <RoomBuilderSection
+              rooms={rooms}
+              onChange={setRooms}
+              defaultRent={Number(startingRent) || 8500}
+              defaultDeposit={Number(securityDeposit) || 15000}
+              title="4. Rooms, Beds & Room-Specific Air Conditioning"
+              subtitle="Add rooms singly or generate a batch with exact bed counts, rent, AC, attached bath, and balcony."
+            />
           </div>
 
           {/* Section 5: Features & Facilities (Amenities) */}

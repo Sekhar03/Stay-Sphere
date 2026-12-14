@@ -28,7 +28,15 @@ export async function POST(
       );
     }
 
-    const property = await prisma.pGProperty.findUnique({ where: { id }, select: { id: true, slug: true } });
+    const property = await prisma.pGProperty.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        slug: true,
+        name: true,
+        owner: { select: { userId: true } },
+      },
+    });
     if (!property) {
       return NextResponse.json({ error: "Property not found" }, { status: 404 });
     }
@@ -62,6 +70,30 @@ export async function POST(
         metadata: JSON.stringify({ rejectionReason }),
       },
     });
+
+    if (property.owner?.userId) {
+      try {
+        await prisma.notification.create({
+          data: {
+            userId: property.owner.userId,
+            title:
+              action === "APPROVE"
+                ? "Property Approved & Live!"
+                : "Property Verification Requires Action",
+            message:
+              action === "APPROVE"
+                ? `${property.name} has been verified by StaySphere Admin and is now live on the public marketplace.`
+                : `${property.name} was not approved. Reason: ${String(rejectionReason).trim()}. Please review and resubmit from your Owner Dashboard.`,
+            link:
+              action === "APPROVE"
+                ? `/properties/${property.slug || id}`
+                : "/owner/dashboard",
+          },
+        });
+      } catch (notifErr) {
+        console.warn("Owner property notification failed:", notifErr);
+      }
+    }
 
     return NextResponse.json({ property: updated });
   } catch (error) {

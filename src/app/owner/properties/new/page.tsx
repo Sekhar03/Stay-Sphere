@@ -16,8 +16,12 @@ import {
   Bed,
   Plus,
   Trash2,
+  Snowflake,
+  Eye,
+  AlertCircle,
 } from "lucide-react";
-import MediaUploader, { UploadedMediaItem } from "@/components/media/MediaUploader";
+import MediaUploader from "@/components/media/MediaUploader";
+import { RoomBuilderSection, RoomConfigItem } from "@/components/property/RoomBuilderSection";
 
 export default function RegisterPropertyPage() {
   const router = useRouter();
@@ -55,16 +59,38 @@ export default function RegisterPropertyPage() {
   const [amenities, setAmenities] = useState<any[]>([]);
   const [selectedAmenityIds, setSelectedAmenityIds] = useState<string[]>([]);
 
-  // Images
-  const [imageUrls, setImageUrls] = useState<string[]>([
-    "https://images.unsplash.com/photo-1555854877-bab0e564b8d5?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=1200&q=80",
-  ]);
+  // Media & Photos (owners upload real property photos or add image URLs)
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [newImageUrl, setNewImageUrl] = useState("");
+  const [createdProperty, setCreatedProperty] = useState<{
+    id: string;
+    slug?: string;
+    name: string;
+    verificationStatus?: string;
+    roomCount: number;
+    bedCount: number;
+    acRoomCount: number;
+  } | null>(null);
 
-  // Rooms setup
-  const [rooms, setRooms] = useState([
-    { roomNumber: "101", floorNumber: 1, sharingType: "DOUBLE", monthlyRent: 9500, securityDeposit: 19000, bedCount: 2 },
+  // Food menu (used when foodOption !== "NONE")
+  const [menuBreakfast, setMenuBreakfast] = useState("Poha, Idli, Paratha & Tea");
+  const [menuLunch, setMenuLunch] = useState("Roti, Dal, Rice & Seasonal Sabzi");
+  const [menuDinner, setMenuDinner] = useState("Chapati, Paneer/Veg Curry & Rice");
+  const [menuSnacks, setMenuSnacks] = useState("Evening Tea & Biscuits");
+
+  // Rooms, beds & per-room AC / amenities setup
+  const [rooms, setRooms] = useState<RoomConfigItem[]>([
+    {
+      roomNumber: "101",
+      floorNumber: 1,
+      sharingType: "DOUBLE",
+      monthlyRent: 9500,
+      securityDeposit: 15000,
+      bedCount: 2,
+      hasAttachedBath: true,
+      hasBalcony: false,
+      hasAirCondition: true,
+    },
   ]);
 
   useEffect(() => {
@@ -131,37 +157,100 @@ export default function RegisterPropertyPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
     setError(null);
 
+    if (name.trim().length < 3) {
+      setError("Property name must be at least 3 characters.");
+      return;
+    }
+    if (description.trim().length < 20) {
+      setError("Please provide a detailed description (minimum 20 characters).");
+      return;
+    }
+    if (!addressLine1.trim() || addressLine1.trim().length < 5) {
+      setError("Please enter a valid street address (at least 5 characters).");
+      return;
+    }
+    if (!locality.trim() || locality.trim().length < 2) {
+      setError("Please enter the locality / neighborhood.");
+      return;
+    }
+    if (!/^[1-9][0-9]{5}$/.test(pincode.trim())) {
+      setError("Please enter a valid 6-digit Indian PIN code.");
+      return;
+    }
+    if (!rooms || rooms.length === 0) {
+      setError("Please add at least 1 room with bed count and AC/room preferences.");
+      return;
+    }
+    if (imageUrls.length === 0) {
+      setError("Please upload or add at least 1 property photo before submitting.");
+      return;
+    }
+
+    setLoading(true);
     try {
+      const parseMenuLine = (val: string) =>
+        val
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+      const menuPayload =
+        foodOption === "NONE"
+          ? {}
+          : {
+              breakfast: parseMenuLine(menuBreakfast),
+              ...(foodOption === "THREE_MEALS" ? { lunch: parseMenuLine(menuLunch) } : {}),
+              ...(foodOption === "THREE_MEALS" || foodOption === "TWO_MEALS"
+                ? { dinner: parseMenuLine(menuDinner) }
+                : {}),
+              snacks: parseMenuLine(menuSnacks),
+            };
+
+      const normalizedRooms = rooms.map((rm) => ({
+        roomNumber: rm.roomNumber.trim(),
+        floorNumber: Number(rm.floorNumber ?? 0),
+        sharingType: rm.sharingType || "DOUBLE",
+        bedCount: Math.max(1, Math.min(8, Number(rm.bedCount ?? 2))),
+        monthlyRent: Number(rm.monthlyRent || startingRent || 8500),
+        securityDeposit: Number(rm.securityDeposit ?? securityDeposit ?? 0),
+        hasAttachedBath: Boolean(rm.hasAttachedBath),
+        hasBalcony: Boolean(rm.hasBalcony),
+        hasAirCondition: Boolean(rm.hasAirCondition),
+      }));
+
+      const lowestRoomRent = Math.min(...normalizedRooms.map((r) => r.monthlyRent));
+
       const payload = {
-        name,
-        description,
+        name: name.trim(),
+        description: description.trim(),
         propertyType,
         genderPreference,
         foodOption,
+        menuItems: menuPayload,
         noticePeriodDays: Number(noticePeriodDays),
         gateClosingTime,
         rules: ["No smoking inside rooms", "Visitors allowed in common lounge till 9 PM", "Maintain quiet hours after 10 PM"],
-        startingRent: Number(startingRent),
+        startingRent: Math.min(Number(startingRent) || lowestRoomRent, lowestRoomRent),
         securityDeposit: Number(securityDeposit),
         maintenanceCharges: Number(maintenanceCharges),
         electricityCharges,
         address: {
-          addressLine1,
-          addressLine2: addressLine2 || undefined,
-          landmark: landmark || undefined,
-          locality,
-          area: area || locality,
-          city,
-          state,
-          pincode,
+          addressLine1: addressLine1.trim(),
+          addressLine2: addressLine2.trim() || undefined,
+          landmark: landmark.trim() || undefined,
+          locality: locality.trim(),
+          area: (area || locality).trim(),
+          city: city.trim(),
+          state: state.trim(),
+          pincode: pincode.trim(),
           latitude: Number(latitude),
           longitude: Number(longitude),
         },
         amenityIds: selectedAmenityIds,
         images: imageUrls,
+        rooms: normalizedRooms,
       };
 
       const res = await fetch("/api/properties", {
@@ -175,45 +264,16 @@ export default function RegisterPropertyPage() {
         throw new Error(data.error || "Failed to register property");
       }
 
-      // Automatically create the rooms and generate beds configured in form
-      const roomFailures: string[] = [];
-      if (data.property?.id && rooms && rooms.length > 0) {
-        for (const rm of rooms) {
-          try {
-            const rmRes = await fetch("/api/rooms", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                propertyId: data.property.id,
-                roomNumber: rm.roomNumber,
-                floorNumber: Number(rm.floorNumber ?? 1),
-                sharingType: rm.sharingType || "DOUBLE",
-                monthlyRent: Number(rm.monthlyRent ?? startingRent),
-                securityDeposit: Number(rm.securityDeposit ?? securityDeposit),
-                bedCount: Number(rm.bedCount ?? 2),
-                hasAttachedBath: true,
-                hasBalcony: false,
-                hasAirCondition: false,
-              }),
-            });
-            if (!rmRes.ok) {
-              const rmErrData = await rmRes.json().catch(() => ({}));
-              roomFailures.push(`Room ${rm.roomNumber}: ${rmErrData.error || "failed"}`);
-            }
-          } catch (rmErr: any) {
-            roomFailures.push(`Room ${rm.roomNumber}: ${rmErr?.message || "network error"}`);
-          }
-        }
-      }
-
-      if (roomFailures.length > 0) {
-        setError(`Property created, but some rooms failed: ${roomFailures.join("; ")}`);
-      }
-
+      setCreatedProperty({
+        id: data.property?.id,
+        slug: data.property?.slug,
+        name: data.property?.name || name.trim(),
+        verificationStatus: data.property?.verificationStatus,
+        roomCount: normalizedRooms.length,
+        bedCount: normalizedRooms.reduce((sum, r) => sum + r.bedCount, 0),
+        acRoomCount: normalizedRooms.filter((r) => r.hasAirCondition).length,
+      });
       setSuccess(true);
-      setTimeout(() => {
-        router.push("/owner/dashboard");
-      }, roomFailures.length > 0 ? 3000 : 1500);
     } catch (err: any) {
       setError(err.message || "An unexpected error occurred");
     } finally {
@@ -245,10 +305,42 @@ export default function RegisterPropertyPage() {
           </div>
 
           {success ? (
-            <div className="p-12 text-center space-y-3">
-              <CheckCircle className="w-12 h-12 text-emerald-600 mx-auto" />
-              <h2 className="text-lg font-bold text-slate-900">Property Registered Successfully!</h2>
-              <p className="text-xs text-slate-500">Redirecting you to your owner dashboard...</p>
+            <div className="p-8 sm:p-12 text-center space-y-5 max-w-xl mx-auto">
+              <CheckCircle className="w-14 h-14 text-emerald-600 mx-auto" />
+              <div className="space-y-2">
+                <h2 className="text-xl font-extrabold text-slate-900">
+                  {createdProperty?.name || "Property"} Submitted!
+                </h2>
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                  <Shield className="w-3.5 h-3.5 text-amber-600" />
+                  {createdProperty?.verificationStatus === "APPROVED"
+                    ? "Published Live on StaySphere"
+                    : "Pending Super Admin Verification"}
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed pt-1">
+                  Saved with <strong>{createdProperty?.roomCount ?? rooms.length} room(s)</strong>,{" "}
+                  <strong>{createdProperty?.bedCount ?? 0} total bed(s)</strong>, and{" "}
+                  <strong>{createdProperty?.acRoomCount ?? 0} AC room(s)</strong>.
+                  {createdProperty?.verificationStatus !== "APPROVED" &&
+                    " Note: Unapproved properties stay hidden from public marketplace search until verified by StaySphere Admin."}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <Link
+                  href="/owner/dashboard"
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+                >
+                  Go to Owner Dashboard
+                </Link>
+                {createdProperty?.id && (
+                  <Link
+                    href={`/properties/${createdProperty.slug || createdProperty.id}`}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold"
+                  >
+                    <Eye className="w-3.5 h-3.5" /> Preview Listing Page
+                  </Link>
+                )}
+              </div>
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-8 text-xs">
@@ -501,11 +593,11 @@ export default function RegisterPropertyPage() {
                 </div>
               </div>
 
-              {/* 3. Pricing & Charges */}
+              {/* 3. Pricing, Food Menu & Charges */}
               <div className="space-y-4">
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 pb-2 border-b border-slate-100">
                   <DollarSign className="w-4 h-4 text-emerald-600" />
-                  3. Pricing & Security Deposit
+                  3. Default Pricing &amp; Food Menu
                 </h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -541,13 +633,76 @@ export default function RegisterPropertyPage() {
                     />
                   </div>
                 </div>
+
+                {foodOption !== "NONE" && (
+                  <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3">
+                    <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                      <Utensils className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Daily Meal Menu (Comma-separated dishes shown to residents)</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">Breakfast</label>
+                        <input
+                          type="text"
+                          value={menuBreakfast}
+                          onChange={(e) => setMenuBreakfast(e.target.value)}
+                          className="w-full bg-white border border-amber-200 rounded-xl px-3 py-2 text-xs text-slate-800"
+                        />
+                      </div>
+                      {foodOption === "THREE_MEALS" && (
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">Lunch</label>
+                          <input
+                            type="text"
+                            value={menuLunch}
+                            onChange={(e) => setMenuLunch(e.target.value)}
+                            className="w-full bg-white border border-amber-200 rounded-xl px-3 py-2 text-xs text-slate-800"
+                          />
+                        </div>
+                      )}
+                      {(foodOption === "THREE_MEALS" || foodOption === "TWO_MEALS") && (
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">Dinner</label>
+                          <input
+                            type="text"
+                            value={menuDinner}
+                            onChange={(e) => setMenuDinner(e.target.value)}
+                            className="w-full bg-white border border-amber-200 rounded-xl px-3 py-2 text-xs text-slate-800"
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">Evening Snacks &amp; Tea</label>
+                        <input
+                          type="text"
+                          value={menuSnacks}
+                          onChange={(e) => setMenuSnacks(e.target.value)}
+                          className="w-full bg-white border border-amber-200 rounded-xl px-3 py-2 text-xs text-slate-800"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* 4. Amenities */}
+              {/* 4. Rooms, Beds & Room-Specific AC / Facilities */}
+              <div className="pt-2 border-t border-slate-100">
+                <RoomBuilderSection
+                  rooms={rooms}
+                  onChange={setRooms}
+                  defaultRent={startingRent}
+                  defaultDeposit={securityDeposit}
+                  title="4. Rooms, Beds & Room-Specific Air Conditioning"
+                  subtitle="Specify how many rooms you have, beds in each room, and toggle AC / Attached Bath / Balcony per room."
+                />
+              </div>
+
+              {/* 5. Amenities */}
               <div className="space-y-4">
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 pb-2 border-b border-slate-100">
                   <Compass className="w-4 h-4 text-purple-600" />
-                  4. Property Amenities
+                  5. Property Amenities
                 </h3>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -579,11 +734,11 @@ export default function RegisterPropertyPage() {
                 </div>
               </div>
 
-              {/* 5. Property Photos */}
+              {/* 6. Property Photos */}
               <div className="space-y-4">
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 pb-2 border-b border-slate-100">
                   <Building className="w-4 h-4 text-amber-600" />
-                  5. Property Photos (Upload Photos or Add URLs)
+                  6. Property Photos (Upload at least 1 Photo or Add URL) *
                 </h3>
 
                 <MediaUploader
@@ -598,6 +753,11 @@ export default function RegisterPropertyPage() {
                 />
 
                 <div className="space-y-2 pt-2">
+                  {imageUrls.length === 0 && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-2">
+                      <span>Upload at least 1 real property photo above or paste an image URL below.</span>
+                    </div>
+                  )}
                   <div className="text-xs font-bold text-slate-600">Selected Photo URLs ({imageUrls.length}):</div>
                   {imageUrls.map((url, idx) => (
                     <div key={idx} className="flex items-center gap-2">

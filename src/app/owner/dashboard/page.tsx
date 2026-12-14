@@ -40,6 +40,8 @@ import {
   Share2,
   Zap,
   Menu,
+  Snowflake,
+  Edit3,
 } from "lucide-react";
 import { STAFF_ROLE_PERMISSIONS, StaffRole } from "@/lib/constants";
 import UpiCheckoutButton from "@/components/booking/RazorpayCheckoutButton";
@@ -147,15 +149,47 @@ export default function OwnerDashboardPage() {
   const [selectedOnboardBed, setSelectedOnboardBed] = useState<any>(null);
   const [onboardForm, setOnboardForm] = useState({
     name: "",
+    email: "",
     phone: "",
     rent: 7500,
     deposit: 15000,
+    idProofType: "Aadhaar Card",
+    idProofNumber: "",
+    emergencyContact: "",
+    permanentAddress: "",
     idProof: true,
     photo: true,
     agreement: true,
     policeVerification: true,
   });
   const [onboardSubmitting, setOnboardSubmitting] = useState(false);
+
+  // Add Room modal state
+  const [showAddRoomModal, setShowAddRoomModal] = useState(false);
+  const [addRoomSubmitting, setAddRoomSubmitting] = useState(false);
+  const [addRoomForm, setAddRoomForm] = useState({
+    propertyId: "",
+    roomNumber: "",
+    floorNumber: 1,
+    sharingType: "DOUBLE" as "SINGLE" | "DOUBLE" | "TRIPLE" | "FOUR_PLUS",
+    bedCount: 2,
+    monthlyRent: 8500,
+    securityDeposit: 15000,
+    hasAirCondition: false,
+    hasAttachedBath: true,
+    hasBalcony: false,
+  });
+
+  // Edit / Resubmit Property modal state
+  const [resubmitProperty, setResubmitProperty] = useState<any>(null);
+  const [resubmitForm, setResubmitForm] = useState({
+    name: "",
+    description: "",
+    startingRent: 8500,
+    securityDeposit: 15000,
+    gateClosingTime: "22:30",
+  });
+  const [resubmitSubmitting, setResubmitSubmitting] = useState(false);
 
   const [showOwnerCheckoutModal, setShowOwnerCheckoutModal] = useState(false);
   const [ownerCheckoutDeductions, setOwnerCheckoutDeductions] = useState(0);
@@ -392,7 +426,11 @@ export default function OwnerDashboardPage() {
       toast.error("No vacant bed available for onboarding");
       return;
     }
-    const targetBedId = vacantBed.id || vacantBed.bedNumber || vacantBed.code;
+    if (!onboardForm.name.trim() || (!onboardForm.phone.trim() && !onboardForm.email.trim())) {
+      toast.error("Tenant full name and phone or email are required");
+      return;
+    }
+    const targetBedId = vacantBed.id || vacantBed.code || vacantBed.bedNumber;
     const targetBedLabel = vacantBed.bedNumber || vacantBed.code || targetBedId;
     setOnboardSubmitting(true);
     try {
@@ -400,13 +438,16 @@ export default function OwnerDashboardPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: onboardForm.name,
-          phone: onboardForm.phone,
+          name: onboardForm.name.trim(),
+          email: onboardForm.email.trim() || undefined,
+          phone: onboardForm.phone.trim(),
           bedId: targetBedId,
-          monthlyRent: onboardForm.rent,
-          securityDeposit: onboardForm.deposit,
-          idProofType: "Aadhaar Card",
-          idProofNumber: "VERIFIED-UIDAI-9912",
+          monthlyRent: Number(onboardForm.rent || vacantBed.rent || vacantBed.monthlyRent || 7500),
+          securityDeposit: Number(onboardForm.deposit ?? vacantBed.securityDeposit ?? 0),
+          idProofType: onboardForm.idProofType || "Aadhaar Card",
+          idProofNumber: onboardForm.idProofNumber.trim() || undefined,
+          emergencyContact: onboardForm.emergencyContact.trim() || undefined,
+          permanentAddress: onboardForm.permanentAddress.trim() || undefined,
           agreementSigned: onboardForm.agreement,
           policeVerificationStatus: onboardForm.policeVerification ? "VERIFIED" : "PENDING",
         }),
@@ -425,6 +466,87 @@ export default function OwnerDashboardPage() {
       toast.error("Error during onboarding");
     } finally {
       setOnboardSubmitting(false);
+    }
+  };
+
+  const handleAddRoomSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetPropertyId = addRoomForm.propertyId || properties[0]?.id;
+    if (!targetPropertyId) {
+      toast.error("Register a property first before adding rooms.");
+      return;
+    }
+    if (!addRoomForm.roomNumber.trim()) {
+      toast.error("Please enter a valid room number.");
+      return;
+    }
+    setAddRoomSubmitting(true);
+    try {
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          propertyId: targetPropertyId,
+          roomNumber: addRoomForm.roomNumber.trim(),
+          floorNumber: Number(addRoomForm.floorNumber) || 0,
+          sharingType: addRoomForm.sharingType,
+          bedCount: Math.max(1, Math.min(8, Number(addRoomForm.bedCount) || 1)),
+          monthlyRent: Number(addRoomForm.monthlyRent) || 8500,
+          securityDeposit: Number(addRoomForm.securityDeposit) || 0,
+          hasAirCondition: Boolean(addRoomForm.hasAirCondition),
+          hasAttachedBath: Boolean(addRoomForm.hasAttachedBath),
+          hasBalcony: Boolean(addRoomForm.hasBalcony),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Failed to add room");
+        return;
+      }
+      toast.success(`Room ${addRoomForm.roomNumber.trim()} created with ${addRoomForm.bedCount} bed(s)!`);
+      setShowAddRoomModal(false);
+      setAddRoomForm((prev) => ({ ...prev, roomNumber: "" }));
+      loadAllOwnerData();
+    } catch {
+      toast.error("Network error while creating room");
+    } finally {
+      setAddRoomSubmitting(false);
+    }
+  };
+
+  const handleResubmitProperty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resubmitProperty) return;
+    setResubmitSubmitting(true);
+    try {
+      const res = await fetch(`/api/properties/${resubmitProperty.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: resubmitForm.name.trim(),
+          description: resubmitForm.description.trim(),
+          startingRent: Number(resubmitForm.startingRent),
+          securityDeposit: Number(resubmitForm.securityDeposit),
+          gateClosingTime: resubmitForm.gateClosingTime.trim(),
+          resubmit: resubmitProperty.verificationStatus === "REJECTED",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Failed to update property");
+        return;
+      }
+      toast.success(
+        resubmitProperty.verificationStatus === "REJECTED"
+          ? "Property updated and resubmitted for Admin approval!"
+          : "Property details updated!"
+      );
+      setResubmitProperty(null);
+      loadAllOwnerData();
+    } catch {
+      toast.error("Error updating property");
+    } finally {
+      setResubmitSubmitting(false);
     }
   };
 
@@ -642,7 +764,7 @@ export default function OwnerDashboardPage() {
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/owner");
+    router.replace("/owner");
     router.refresh();
   };
 
@@ -1169,8 +1291,27 @@ export default function OwnerDashboardPage() {
                             href={`/properties/${p.slug || p.id}`}
                             className="flex-1 text-center py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
                           >
-                            Public Page
+                            {p.isPublished && p.verificationStatus === "APPROVED"
+                              ? "Public Page"
+                              : "Preview (Not Public)"}
                           </Link>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResubmitProperty(p);
+                              setResubmitForm({
+                                name: p.name || "",
+                                description: p.description || "",
+                                startingRent: Number(p.startingRent || 8500),
+                                securityDeposit: Number(p.securityDeposit || 15000),
+                                gateClosingTime: p.gateClosingTime || "22:30",
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            {p.verificationStatus === "REJECTED" ? "Fix & Resubmit" : "Edit"}
+                          </button>
                         </div>
                       </div>
                     ))}
@@ -1304,6 +1445,26 @@ export default function OwnerDashboardPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {properties.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddRoomForm((prev) => ({
+                                ...prev,
+                                propertyId: properties[0]?.id || "",
+                                monthlyRent: Number(properties[0]?.startingRent || 8500),
+                                securityDeposit: Number(properties[0]?.securityDeposit || 15000),
+                              }));
+                              setShowAddRoomModal(true);
+                            }}
+                            style={{ WebkitTapHighlightColor: "transparent" }}
+                            className="btn-press px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>Add Room</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => {
@@ -1322,6 +1483,13 @@ export default function OwnerDashboardPage() {
                           onClick={() => {
                             const vacant = liveBeds.find((b) => b.status === "vacant");
                             setSelectedOnboardBed(vacant || null);
+                            if (vacant) {
+                              setOnboardForm((prev) => ({
+                                ...prev,
+                                rent: Number(vacant.rent || vacant.monthlyRent || 7500),
+                                deposit: Number(vacant.securityDeposit ?? 15000),
+                              }));
+                            }
                             setShowOnboardModal(true);
                           }}
                           style={{ WebkitTapHighlightColor: "transparent" }}
@@ -1336,13 +1504,14 @@ export default function OwnerDashboardPage() {
                             const vacantList = liveBeds
                               .filter((b) => b.status === "vacant")
                               .map((b) => b.code || b.bedNumber)
-                              .slice(0, 3)
+                              .slice(0, 4)
                               .join(", ");
+                            const baseUrl = typeof window !== "undefined" ? window.location.origin : "https://staysphere.in";
                             const text = encodeURIComponent(
-                              `*Available Beds @ StaySphere PG!* \nAvailable beds: ${vacantList || "Room 104-A, Room 202-B"}. \n✨ Facilities: AC, High Speed WiFi, 3 Times Fresh Mess Food, Daily Cleaning, Sub-meter Electricity.\nRent: ₹7,500/month.\nBook directly: https://staysphere.in/vacancies`
+                              `*Available Beds @ ${properties[0]?.name || "StaySphere PG"}!*\nAvailable beds: ${vacantList || "Contact for upcoming vacancies"}.\nMonthly Rent starts: ₹${Number(properties[0]?.startingRent || 7500).toLocaleString("en-IN")}/month.\nView details: ${baseUrl}`
                             );
                             window.open(`https://api.whatsapp.com/send?text=${text}`, "_blank");
-                            toast.success("Vacant bed links opened in WhatsApp to share!");
+                            toast.success("Vacant bed details opened in WhatsApp to share!");
                           }}
                           style={{ WebkitTapHighlightColor: "transparent" }}
                           className="btn-press px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
@@ -1426,16 +1595,52 @@ export default function OwnerDashboardPage() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {properties.map((p) => (
                       <div key={p.id} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-                        <div className="font-bold text-sm text-slate-900">{p.name}</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-sm text-slate-900">{p.name}</div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddRoomForm((prev) => ({
+                                ...prev,
+                                propertyId: p.id,
+                                monthlyRent: Number(p.startingRent || 8500),
+                                securityDeposit: Number(p.securityDeposit || 15000),
+                              }));
+                              setShowAddRoomModal(true);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" /> Add Room
+                          </button>
+                        </div>
                         <div className="space-y-2">
                           {(p.rooms || []).map((r: any) => (
-                            <div key={r.id} className="p-3 bg-slate-50 rounded-xl flex items-center justify-between text-xs">
+                            <div key={r.id} className="p-3 bg-slate-50 rounded-xl flex items-center justify-between text-xs gap-2">
                               <div>
-                                <span className="font-bold text-slate-900">Room {r.roomNumber}</span>
-                                <span className="text-slate-400 text-[10px] ml-2">({r.sharingType})</span>
-                                <div className="text-[11px] text-slate-500 font-semibold">₹{r.monthlyRent} / month</div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-bold text-slate-900">Room {r.roomNumber}</span>
+                                  <span className="text-slate-400 text-[10px]">({r.sharingType})</span>
+                                  {r.hasAirCondition && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
+                                      <Snowflake className="w-2.5 h-2.5" /> AC
+                                    </span>
+                                  )}
+                                  {r.hasAttachedBath && (
+                                    <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-semibold">
+                                      Bath
+                                    </span>
+                                  )}
+                                  {r.hasBalcony && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-semibold">
+                                      Balcony
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 font-semibold mt-0.5">
+                                  ₹{Number(r.monthlyRent || 0).toLocaleString("en-IN")} / month
+                                </div>
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 shrink-0">
                                 <span className="text-[11px] font-bold text-indigo-600">
                                   {r.beds?.length || 0} beds
                                 </span>
@@ -2870,6 +3075,11 @@ export default function OwnerDashboardPage() {
                 type="button"
                 onClick={() => {
                   setSelectedOnboardBed(selectedBedInfo);
+                  setOnboardForm((prev) => ({
+                    ...prev,
+                    rent: Number(selectedBedInfo.rent || selectedBedInfo.monthlyRent || prev.rent || 7500),
+                    deposit: Number(selectedBedInfo.securityDeposit ?? prev.deposit ?? 15000),
+                  }));
                   setSelectedBedInfo(null);
                   setShowOnboardModal(true);
                 }}
@@ -2911,7 +3121,7 @@ export default function OwnerDashboardPage() {
           style={{ animation: "overlayIn 200ms ease both" }}
         >
           <div
-            className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4"
+            className="bg-white rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4"
             style={{ animation: "modalIn 220ms var(--ease-out) both", transformOrigin: "center" }}
           >
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
@@ -2934,10 +3144,19 @@ export default function OwnerDashboardPage() {
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Select Vacant Bed</label>
                 <select
-                  value={selectedOnboardBed?.bedNumber || selectedOnboardBed?.code || "104-A"}
+                  value={selectedOnboardBed?.id || selectedOnboardBed?.code || selectedOnboardBed?.bedNumber || ""}
                   onChange={(e) => {
-                    const found = liveBeds.find((b) => (b.bedNumber || b.code) === e.target.value);
-                    setSelectedOnboardBed(found || { bedNumber: e.target.value });
+                    const found = liveBeds.find(
+                      (b) => (b.id || b.code || b.bedNumber) === e.target.value
+                    );
+                    setSelectedOnboardBed(found || null);
+                    if (found) {
+                      setOnboardForm((prev) => ({
+                        ...prev,
+                        rent: Number(found.rent || found.monthlyRent || prev.rent || 7500),
+                        deposit: Number(found.securityDeposit ?? prev.deposit ?? 15000),
+                      }));
+                    }
                   }}
                   style={{ transition: "border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out)" }}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-slate-900"
@@ -2946,50 +3165,124 @@ export default function OwnerDashboardPage() {
                     liveBeds
                       .filter((b) => b.status === "vacant")
                       .map((b) => (
-                        <option key={b.id || b.code} value={b.code || b.bedNumber}>
-                          Bed {b.code || b.bedNumber} (Vacant)
+                        <option key={b.id || b.code} value={b.id || b.code || b.bedNumber}>
+                          Room {b.roomNumber || "-"} · Bed {b.code || b.bedNumber} (₹{Number(b.rent || b.monthlyRent || 0).toLocaleString("en-IN")}/mo)
                         </option>
                       ))
                   ) : (
-                    <option value="104-A">Bed 104-A (Vacant)</option>
+                    <option value="" disabled>
+                      No vacant beds available
+                    </option>
                   )}
                 </select>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Tenant Full Name</label>
-                <input
-                  type="text"
-                  value={onboardForm.name}
-                  onChange={(e) => setOnboardForm({ ...onboardForm, name: e.target.value })}
-                  style={{ transition: "border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out)" }}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tenant Full Name *</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Rohan Sharma"
+                    value={onboardForm.name}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, name: e.target.value })}
+                    style={{ transition: "border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out)" }}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Mobile Phone *</label>
+                  <input
+                    type="text"
+                    placeholder="10-digit mobile"
+                    value={onboardForm.phone}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, phone: e.target.value })}
+                    style={{ transition: "border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out)" }}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Email (Optional)</label>
+                  <input
+                    type="email"
+                    placeholder="tenant@example.com"
+                    value={onboardForm.email}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, email: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Emergency Contact</label>
+                  <input
+                    type="text"
+                    placeholder="Parent / Guardian phone"
+                    value={onboardForm.emergencyContact}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, emergencyContact: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">ID Proof Type</label>
+                  <select
+                    value={onboardForm.idProofType}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, idProofType: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  >
+                    <option value="Aadhaar Card">Aadhaar Card</option>
+                    <option value="PAN Card">PAN Card</option>
+                    <option value="Passport">Passport</option>
+                    <option value="Driving License">Driving License</option>
+                    <option value="Voter ID">Voter ID</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">ID Proof Number</label>
+                  <input
+                    type="text"
+                    placeholder="Document ID number"
+                    value={onboardForm.idProofNumber}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, idProofNumber: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Mobile Phone</label>
+                <label className="block font-bold text-slate-700 mb-1">Permanent Home Address (Optional)</label>
                 <input
                   type="text"
-                  value={onboardForm.phone}
-                  onChange={(e) => setOnboardForm({ ...onboardForm, phone: e.target.value })}
-                  style={{ transition: "border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out)" }}
+                  placeholder="House/Street, City, State"
+                  value={onboardForm.permanentAddress}
+                  onChange={(e) => setOnboardForm({ ...onboardForm, permanentAddress: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Monthly Rent</label>
-                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900">
-                    ₹7,500
-                  </div>
+                  <label className="block font-bold text-slate-700 mb-1">Monthly Rent (₹)</label>
+                  <input
+                    type="number"
+                    min={500}
+                    value={onboardForm.rent}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, rent: Number(e.target.value) || 0 })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-slate-900"
+                  />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Security Deposit</label>
-                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900">
-                    ₹15,000
-                  </div>
+                  <label className="block font-bold text-slate-700 mb-1">Security Deposit (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={onboardForm.deposit}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, deposit: Number(e.target.value) || 0 })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-slate-900"
+                  />
                 </div>
               </div>
 
@@ -3414,6 +3707,296 @@ export default function OwnerDashboardPage() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* MODAL: ADD ROOM WITH BEDS & AC */}
+      {showAddRoomModal && (
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+          style={{ animation: "overlayIn 200ms ease both" }}
+        >
+          <form
+            onSubmit={handleAddRoomSubmit}
+            className="bg-white rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4 text-xs"
+            style={{ animation: "modalIn 220ms var(--ease-out) both", transformOrigin: "center" }}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded">
+                  Room &amp; Bed Inventory
+                </span>
+                <h3 className="text-base font-extrabold text-slate-900 mt-0.5">Add New Room</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddRoomModal(false)}
+                className="text-slate-400 hover:text-slate-600 text-sm cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Property *</label>
+              <select
+                value={addRoomForm.propertyId || properties[0]?.id || ""}
+                onChange={(e) => setAddRoomForm({ ...addRoomForm, propertyId: e.target.value })}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-slate-900"
+              >
+                {properties.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Room Number *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 204"
+                  value={addRoomForm.roomNumber}
+                  onChange={(e) => setAddRoomForm({ ...addRoomForm, roomNumber: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Floor</label>
+                <select
+                  value={addRoomForm.floorNumber}
+                  onChange={(e) => setAddRoomForm({ ...addRoomForm, floorNumber: Number(e.target.value) })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-semibold"
+                >
+                  <option value={0}>Ground Floor</option>
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((fl) => (
+                    <option key={fl} value={fl}>Floor {fl}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Sharing Type</label>
+                <select
+                  value={addRoomForm.sharingType}
+                  onChange={(e) => {
+                    const st = e.target.value as "SINGLE" | "DOUBLE" | "TRIPLE" | "FOUR_PLUS";
+                    const bedDefault = st === "SINGLE" ? 1 : st === "DOUBLE" ? 2 : st === "TRIPLE" ? 3 : 4;
+                    setAddRoomForm({ ...addRoomForm, sharingType: st, bedCount: bedDefault });
+                  }}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-semibold"
+                >
+                  <option value="SINGLE">Single</option>
+                  <option value="DOUBLE">Double Sharing</option>
+                  <option value="TRIPLE">Triple Sharing</option>
+                  <option value="FOUR_PLUS">4+ Dormitory</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Beds in Room (1–8)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={addRoomForm.bedCount}
+                  onChange={(e) =>
+                    setAddRoomForm({ ...addRoomForm, bedCount: Math.max(1, Math.min(8, Number(e.target.value) || 1)) })
+                  }
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Monthly Rent / Bed (₹)</label>
+                <input
+                  type="number"
+                  min={500}
+                  value={addRoomForm.monthlyRent}
+                  onChange={(e) => setAddRoomForm({ ...addRoomForm, monthlyRent: Number(e.target.value) || 0 })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-blue-700"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Security Deposit (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={addRoomForm.securityDeposit}
+                  onChange={(e) => setAddRoomForm({ ...addRoomForm, securityDeposit: Number(e.target.value) || 0 })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setAddRoomForm({ ...addRoomForm, hasAirCondition: !addRoomForm.hasAirCondition })}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-bold cursor-pointer ${
+                  addRoomForm.hasAirCondition
+                    ? "bg-sky-600 text-white border-sky-600"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                <Snowflake className="w-3.5 h-3.5" /> Air Conditioning (AC)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddRoomForm({ ...addRoomForm, hasAttachedBath: !addRoomForm.hasAttachedBath })}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-bold cursor-pointer ${
+                  addRoomForm.hasAttachedBath
+                    ? "bg-teal-600 text-white border-teal-600"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                Attached Bath
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddRoomForm({ ...addRoomForm, hasBalcony: !addRoomForm.hasBalcony })}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-bold cursor-pointer ${
+                  addRoomForm.hasBalcony
+                    ? "bg-amber-500 text-white border-amber-500"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                Balcony
+              </button>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddRoomModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={addRoomSubmitting}
+                className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {addRoomSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Create Room &amp; Beds</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: EDIT OR RESUBMIT PROPERTY */}
+      {resubmitProperty && (
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+          style={{ animation: "overlayIn 200ms ease both" }}
+        >
+          <form
+            onSubmit={handleResubmitProperty}
+            className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs"
+            style={{ animation: "modalIn 220ms var(--ease-out) both", transformOrigin: "center" }}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
+                  {resubmitProperty.verificationStatus === "REJECTED" ? "Fix & Resubmit for Approval" : "Update Listing Details"}
+                </span>
+                <h3 className="text-base font-extrabold text-slate-900 mt-0.5">{resubmitProperty.name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResubmitProperty(null)}
+                className="text-slate-400 hover:text-slate-600 text-sm cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            {resubmitProperty.rejectionReason && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                <strong>Admin Rejection Note:</strong> {resubmitProperty.rejectionReason}
+              </div>
+            )}
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Property Name *</label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                value={resubmitForm.name}
+                onChange={(e) => setResubmitForm({ ...resubmitForm, name: e.target.value })}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Description (min 20 chars) *</label>
+              <textarea
+                required
+                minLength={20}
+                rows={3}
+                value={resubmitForm.description}
+                onChange={(e) => setResubmitForm({ ...resubmitForm, description: e.target.value })}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Starts Rent (₹)</label>
+                <input
+                  type="number"
+                  min={500}
+                  value={resubmitForm.startingRent}
+                  onChange={(e) => setResubmitForm({ ...resubmitForm, startingRent: Number(e.target.value) || 0 })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Deposit (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={resubmitForm.securityDeposit}
+                  onChange={(e) => setResubmitForm({ ...resubmitForm, securityDeposit: Number(e.target.value) || 0 })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Gate Time</label>
+                <input
+                  type="text"
+                  value={resubmitForm.gateClosingTime}
+                  onChange={(e) => setResubmitForm({ ...resubmitForm, gateClosingTime: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-semibold"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setResubmitProperty(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={resubmitSubmitting}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {resubmitSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{resubmitProperty.verificationStatus === "REJECTED" ? "Save & Resubmit" : "Save Changes"}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

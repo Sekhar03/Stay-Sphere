@@ -264,6 +264,24 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required"),
 });
 
+// Room input shared between standalone room creation and initial property setup
+export const propertyRoomInputSchema = z.object({
+  roomNumber: z.string().trim().min(1, "Room number is required"),
+  floorNumber: z.number().int().min(0).max(50).default(0),
+  sharingType: z.nativeEnum(SharingType),
+  monthlyRent: z.number().positive("Room rent must be greater than 0"),
+  securityDeposit: z.number().nonnegative().default(0),
+  hasAttachedBath: z.boolean().default(false),
+  hasBalcony: z.boolean().default(false),
+  hasAirCondition: z.boolean().default(false),
+  bedCount: z.number().int().min(1).max(8),
+});
+
+export const menuItemsSchema = z.union([
+  z.string(),
+  z.record(z.string(), z.array(z.string())),
+]);
+
 // Property schemas
 export const createPropertySchema = z.object({
   name: z.string().min(3, "Property name must be at least 3 characters").max(100),
@@ -271,6 +289,7 @@ export const createPropertySchema = z.object({
   propertyType: z.enum(["PG", "FLAT", "HOSTEL"]).default("PG"),
   genderPreference: z.nativeEnum(GenderPreference),
   foodOption: z.nativeEnum(FoodOption).default(FoodOption.NONE),
+  menuItems: menuItemsSchema.optional(),
   noticePeriodDays: z.number().int().min(0).max(90).default(30),
   gateClosingTime: z.string().optional(),
   rules: z.array(z.string()).default([]),
@@ -293,20 +312,32 @@ export const createPropertySchema = z.object({
   }),
   amenityIds: z.array(z.string()).default([]),
   images: z.array(safeUrlSchema).min(1, "At least 1 property photo is required"),
+  rooms: z.array(propertyRoomInputSchema).optional(),
 });
 
 // Room and Bed schema
-export const createRoomSchema = z.object({
+export const createRoomSchema = propertyRoomInputSchema.extend({
   propertyId: z.string(),
-  roomNumber: z.string().min(1),
-  floorNumber: z.number().int().default(0),
-  sharingType: z.nativeEnum(SharingType),
-  monthlyRent: z.number().positive(),
-  securityDeposit: z.number().nonnegative(),
-  hasAttachedBath: z.boolean().default(false),
-  hasBalcony: z.boolean().default(false),
-  hasAirCondition: z.boolean().default(false),
-  bedCount: z.number().int().min(1).max(8),
+});
+
+// Partial update / resubmit property schema for Owner / Admin
+export const updatePropertySchema = z.object({
+  name: z.string().min(3, "Property name must be at least 3 characters").max(100).optional(),
+  description: z.string().min(20, "Please provide a detailed description (min 20 characters)").optional(),
+  propertyType: z.enum(["PG", "FLAT", "HOSTEL"]).optional(),
+  genderPreference: z.nativeEnum(GenderPreference).optional(),
+  foodOption: z.nativeEnum(FoodOption).optional(),
+  menuItems: menuItemsSchema.optional(),
+  noticePeriodDays: z.number().int().min(0).max(90).optional(),
+  gateClosingTime: z.string().optional(),
+  rules: z.array(z.string()).optional(),
+  startingRent: z.number().positive("Starting rent must be greater than 0").optional(),
+  securityDeposit: z.number().nonnegative().optional(),
+  maintenanceCharges: z.number().nonnegative().optional(),
+  electricityCharges: z.string().optional(),
+  amenityIds: z.array(z.string()).optional(),
+  images: z.array(safeUrlSchema).min(1, "At least 1 property photo is required").optional(),
+  resubmit: z.boolean().optional(),
 });
 
 // Virtual Tour schema

@@ -14,6 +14,7 @@ import {
 import { getOrComputeCached, invalidateCachePrefix } from "@/lib/cache/redisCache";
 import { computePropertyRankScore, scoreSearchRelevance } from "@/lib/search/ranking";
 import { generateSecureReference } from "@/lib/billing/split";
+import { createRoomsWithBeds, validateUniqueRoomNumbers } from "@/lib/properties/rooms";
 
 // ─── Shared include for property listings ────────────────────────────────────
 // Only fetches the first media items + capped amenities to cut payload & DB round-trips.
@@ -195,8 +196,20 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    if (sharing) {
-      where.rooms = { some: { sharingType: sharing, isActive: true } };
+    const hasAirCondition = req.nextUrl.searchParams.get("hasAirCondition") === "true";
+    const hasAttachedBath = req.nextUrl.searchParams.get("hasAttachedBath") === "true";
+    const hasBalcony = req.nextUrl.searchParams.get("hasBalcony") === "true";
+
+    if (sharing || hasAirCondition || hasAttachedBath || hasBalcony) {
+      where.rooms = {
+        some: {
+          isActive: true,
+          ...(sharing ? { sharingType: sharing } : {}),
+          ...(hasAirCondition ? { hasAirCondition: true } : {}),
+          ...(hasAttachedBath ? { hasAttachedBath: true } : {}),
+          ...(hasBalcony ? { hasBalcony: true } : {}),
+        },
+      };
     }
 
     const baseWhereWithoutSearch = { ...where };
@@ -527,59 +540,133 @@ export async function POST(req: NextRequest) {
           })
         : [];
 
-    const newProperty = await prisma.pGProperty.create({
-      data: {
-        ownerId,
-        slug,
-        name: data.name,
-        description: data.description,
-        propertyType: data.propertyType || "PG",
-        genderPreference: data.genderPreference,
-        foodOption: data.foodOption,
-        noticePeriodDays: data.noticePeriodDays,
-        gateClosingTime: data.gateClosingTime,
-        rules: JSON.stringify(data.rules || []),
-        startingRent: data.startingRent,
-        securityDeposit: data.securityDeposit,
-        maintenanceCharges: data.maintenanceCharges,
-        electricityCharges: data.electricityCharges,
-        isPublished: isAutoApproved,
-        verificationStatus: isAutoApproved
-          ? PropertyVerificationStatus.APPROVED
-          : PropertyVerificationStatus.PENDING_VERIFICATION,
-        address: {
-          create: {
-            addressLine1: data.address.addressLine1,
-            addressLine2: data.address.addressLine2,
-            landmark: data.address.landmark,
-            locality: data.address.locality,
-            area: data.address.area,
-            city: data.address.city,
-            state: data.address.state,
-            pincode: data.address.pincode,
-            latitude: data.address.latitude,
-            longitude: data.address.longitude,
-            googlePlaceId: data.address.googlePlaceId,
+    const configuredRooms = Array.isArray(data.rooms) ? data.rooms : [];
+    if (configuredRooms.length > 0) {
+      validateUniqueRoomNumbers(configuredRooms);
+    }
+
+    const effectiveStartingRent =
+      configuredRooms.length > 0
+        ? Math.min(...configuredRooms.map((r) => r.monthlyRent))
+        : data.startingRent;
+
+    const effectiveSecurityDeposit =
+      configuredRooms.length > 0
+        ? Math.min(...configuredRooms.map((r) => r.securityDeposit ?? data.securityDeposit))
+        : data.securityDeposit;
+
+    const serializedMenuItems =
+      typeof data.menuItems === "string"
+        ? data.menuItems
+        : JSON.stringify(data.menuItems || {});
+
+    const newProperty = await prisma.$transaction(async (tx) => {
+      const created = await tx.pGProperty.create({
+        data: {
+          ownerId,
+          slug,
+          name: data.name,
+          description: data.description,
+          propertyType: data.propertyType || "PG",
+          genderPreference: data.genderPreference,
+          foodOption: data.foodOption,
+          menuItems: serializedMenuItems,
+          noticePeriodDays: data.noticePeriodDays,
+          gateClosingTime: data.gateClosingTime,
+          rules: JSON.stringify(data.rules || []),
+          startingRent: effectiveStartingRent,
+          securityDeposit: effectiveSecurityDeposit,
+          maintenanceCharges: data.maintenanceCharges,
+          electricityCharges: data.electricityCharges,
+          isPublished: isAutoApproved,
+          verificationStatus: isAutoApproved
+            ? PropertyVerificationStatus.APPROVED
+            : PropertyVerificationStatus.PENDING_VERIFICATION,
+          address: {
+            create: {
+              addressLine1: data.address.addressLine1,
+              addressLine2: data.address.addressLine2,
+              landmark: data.address.landmark,
+              locality: data.address.locality,
+              area: data.address.area,
+              city: data.address.city,
+              state: data.address.state,
+              pincode: data.address.pincode,
+              latitude: data.address.latitude,
+              longitude: data.address.longitude,
+              googlePlaceId: data.address.googlePlaceId,
+            },
+          },
+          media: {
+            create: data.images.map((url, idx) => ({
+              url,
+              isCover: idx === 0,
+              sortOrder: idx,
+            })),
+          },
+          propertyAmenities: {
+            create: validAmenities.map((a) => ({
+              amenityId: a.id,
+            })),
           },
         },
-        media: {
-          create: data.images.map((url, idx) => ({
-            url,
-            isCover: idx === 0,
-            sortOrder: idx,
-          })),
+        select: { id: true },
+      });
+
+      if (configuredRooms.length > 0) {
+        await createRoomsWithBeds(tx, created.id, configuredRooms, {
+          startingRent: effectiveStartingRent,
+          securityDeposit: effectiveSecurityDeposit,
+        });
+      }
+
+      return tx.pGProperty.findUniqueOrThrow({
+        where: { id: created.id },
+        include: {
+          address: true,
+          media: true,
+          rooms: {
+            include: { beds: true },
+            orderBy: [{ floorNumber: "asc" }, { roomNumber: "asc" }],
+          },
         },
-        propertyAmenities: {
-          create: validAmenities.map((a) => ({
-            amenityId: a.id,
-          })),
-        },
-      },
-      include: {
-        address: true,
-        media: true,
-      },
+      });
     });
+
+    if (!isAutoApproved) {
+      try {
+        const admins = await prisma.user.findMany({
+          where: { role: Role.SUPER_ADMIN, isActive: true },
+          select: { id: true },
+        });
+        const totalBeds = configuredRooms.reduce((sum, r) => sum + Number(r.bedCount || 0), 0);
+        const roomSummaryText =
+          configuredRooms.length > 0
+            ? `${configuredRooms.length} room(s) · ${totalBeds} bed(s)`
+            : "pending room inventory";
+
+        const notifications = [
+          ...admins.map((admin) => ({
+            userId: admin.id,
+            title: "New Property Pending Approval",
+            message: `${newProperty.name} (${data.address.locality}, ${data.address.city}) with ${roomSummaryText} was submitted by ${auth.user.name} for Admin verification.`,
+            link: "/admin?tab=properties",
+          })),
+          {
+            userId: auth.user.userId,
+            title: "Property Submitted for Verification",
+            message: `${newProperty.name} (${roomSummaryText}) is submitted and awaiting Admin approval before appearing on StaySphere search.`,
+            link: "/owner/dashboard",
+          },
+        ];
+
+        if (notifications.length > 0) {
+          await prisma.notification.createMany({ data: notifications });
+        }
+      } catch (notifErr) {
+        console.warn("Property submission notifications failed:", notifErr);
+      }
+    }
 
     await Promise.allSettled([
       invalidateCachePrefix("owner:overview:"),
@@ -587,10 +674,25 @@ export async function POST(req: NextRequest) {
       ...(isAutoApproved ? [invalidateCachePrefix("properties:list:")] : []),
     ]);
 
-    return NextResponse.json({ property: newProperty }, { status: 201 });
+    return NextResponse.json(
+      {
+        property: newProperty,
+        approvalRequired: !isAutoApproved,
+        message: isAutoApproved
+          ? "Property published live."
+          : "Property submitted for Admin verification. It will appear publicly once approved.",
+      },
+      { status: 201 }
+    );
   } catch (error: any) {
     if (error?.errors) {
       return NextResponse.json({ error: error.errors[0]?.message || "Validation error" }, { status: 400 });
+    }
+    if (
+      typeof error?.message === "string" &&
+      (error.message.includes("Duplicate room number") || error.message.includes("valid room number"))
+    ) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
     }
     console.error("Create property error:", error);
     return NextResponse.json({ error: "Failed to create property" }, { status: 500 });

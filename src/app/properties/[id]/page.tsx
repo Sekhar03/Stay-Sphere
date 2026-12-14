@@ -326,10 +326,49 @@ export default function PropertyDetailsPage() {
                   ? "Female"
                   : "Unisex"}
               </span>
-              <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-white text-slate-800 border border-slate-200 flex items-center gap-1">
-                <Shield className="w-3 h-3 text-emerald-600" /> Verified space
-              </span>
+              {property.verificationStatus === "APPROVED" ? (
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-white text-slate-800 border border-slate-200 flex items-center gap-1">
+                  <Shield className="w-3 h-3 text-emerald-600" /> Verified space
+                </span>
+              ) : property.verificationStatus === "REJECTED" ? (
+                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
+                  <AlertCircle className="w-3 h-3 text-rose-600" /> Verification Rejected (Not Public)
+                </span>
+              ) : (
+                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1">
+                  <Shield className="w-3 h-3 text-amber-600" /> Pending Admin Approval (Preview Only)
+                </span>
+              )}
             </div>
+
+            {(!property.isPublished || property.verificationStatus !== "APPROVED") && (
+              <div
+                className={`mt-2.5 p-3 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                  property.verificationStatus === "REJECTED"
+                    ? "bg-rose-50 border-rose-200 text-rose-900"
+                    : "bg-amber-50 border-amber-200 text-amber-900"
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <div className="font-bold">
+                    {property.verificationStatus === "REJECTED"
+                      ? "This listing was not approved and is hidden from public StaySphere search."
+                      : "This property is currently awaiting Super Admin approval."}
+                  </div>
+                  <div className="text-[11px] opacity-90">
+                    {property.verificationStatus === "REJECTED" && property.rejectionReason
+                      ? `Reason: ${property.rejectionReason}. Update your property details in Owner Dashboard to resubmit.`
+                      : "Only you (owner) and StaySphere Administrators can preview this page until verification passes. Once approved, it automatically appears on the homepage."}
+                  </div>
+                </div>
+                <Link
+                  href="/owner/dashboard"
+                  className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-slate-300 font-bold text-[11px] text-slate-800 hover:bg-slate-50"
+                >
+                  Open Owner Dashboard →
+                </Link>
+              </div>
+            )}
 
             <h1 className="text-xl sm:text-2xl font-semibold text-slate-900 tracking-tight">
               {property.name}

@@ -7,6 +7,7 @@ import { hashPassword } from "@/lib/auth/jwt";
 import { Role, PropertyVerificationStatus, FALLBACK_AMENITY_CODE_MAP } from "@/lib/constants";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import { invalidateCachePrefix } from "@/lib/cache/redisCache";
+import { createRoomsWithBeds } from "@/lib/properties/rooms";
 
 const parseOptionalDate = (raw?: string | null): Date | null => {
   if (!raw || !raw.trim()) return null;
@@ -220,43 +221,10 @@ export async function POST(req: NextRequest) {
                 },
               ];
 
-        const bedLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        for (const roomConfig of configuredRooms) {
-          const createdRoom = await tx.room.create({
-            data: {
-              propertyId: property.id,
-              roomNumber: roomConfig.roomNumber.trim(),
-              floorNumber: Number(roomConfig.floorNumber) || 0,
-              sharingType: roomConfig.sharingType || "DOUBLE",
-              monthlyRent:
-                roomConfig.monthlyRent !== undefined &&
-                roomConfig.monthlyRent !== null &&
-                Number.isFinite(Number(roomConfig.monthlyRent))
-                  ? Number(roomConfig.monthlyRent)
-                  : validatedData.startingRent ?? 7500,
-              securityDeposit:
-                roomConfig.securityDeposit !== undefined &&
-                roomConfig.securityDeposit !== null &&
-                Number.isFinite(Number(roomConfig.securityDeposit))
-                  ? Number(roomConfig.securityDeposit)
-                  : validatedData.securityDeposit ?? 10000,
-              hasAttachedBath: Boolean(roomConfig.hasAttachedBath),
-              hasBalcony: Boolean(roomConfig.hasBalcony),
-              hasAirCondition: Boolean(roomConfig.hasAirCondition),
-            },
-          });
-
-          const bedCount = Math.max(1, Number(roomConfig.bedCount) || 1);
-          const bedsToCreate = Array.from({ length: bedCount }).map((_, bIdx) => ({
-            roomId: createdRoom.id,
-            bedNumber: bIdx < 26 ? bedLetters[bIdx] : `B${bIdx + 1}`,
-            status: "AVAILABLE",
-          }));
-
-          await tx.bed.createMany({
-            data: bedsToCreate,
-          });
-        }
+        await createRoomsWithBeds(tx, property.id, configuredRooms, {
+          startingRent: validatedData.startingRent ?? 7500,
+          securityDeposit: validatedData.securityDeposit ?? 10000,
+        });
       } else {
         // Customer / Tenant KYC Profile
         const clientIp = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";

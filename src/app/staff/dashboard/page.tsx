@@ -59,9 +59,14 @@ export default function StaffDashboardPage() {
   const [newTenantForm, setNewTenantForm] = useState({
     roomBed: "",
     name: "",
+    email: "",
     phone: "",
     rent: 7500,
     deposit: 15000,
+    idProofType: "Aadhaar Card",
+    idProofNumber: "",
+    emergencyContact: "",
+    permanentAddress: "",
     idProof: true,
     photo: true,
     agreement: true,
@@ -155,7 +160,14 @@ export default function StaffDashboardPage() {
         const firstVacant = loadedBeds.find((b: any) => b.status === "vacant");
         if (firstVacant) {
           setNewTenantForm((prev) =>
-            prev.roomBed ? prev : { ...prev, roomBed: firstVacant.id || firstVacant.bedNumber }
+            prev.roomBed
+              ? prev
+              : {
+                  ...prev,
+                  roomBed: firstVacant.id || firstVacant.bedNumber,
+                  rent: Number(firstVacant.monthlyRent ?? prev.rent ?? 7500),
+                  deposit: Number(firstVacant.securityDeposit ?? prev.deposit ?? 15000),
+                }
           );
         }
       }
@@ -257,30 +269,36 @@ export default function StaffDashboardPage() {
   };
 
   const handleSaveOnboardTenant = async () => {
-    if (!newTenantForm.name || !newTenantForm.roomBed) {
-      triggerToast("Please provide name and select a bed");
+    if (!newTenantForm.name.trim() || (!newTenantForm.phone.trim() && !newTenantForm.email.trim()) || !newTenantForm.roomBed) {
+      triggerToast("Please provide tenant name, phone/email, and select a vacant bed");
       return;
     }
+    const chosenBed = liveBeds.find((b: any) => (b.id || b.bedNumber) === newTenantForm.roomBed);
     setOnboardingSubmitting(true);
     try {
       const res = await fetch("/api/owner/tenants", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: newTenantForm.name,
-          phone: newTenantForm.phone,
+          name: newTenantForm.name.trim(),
+          email: newTenantForm.email.trim() || undefined,
+          phone: newTenantForm.phone.trim(),
           bedId: newTenantForm.roomBed,
-          monthlyRent: newTenantForm.rent,
-          securityDeposit: newTenantForm.deposit,
-          idProofType: "Aadhaar Card",
-          idProofNumber: "VERIFIED-UIDAI-4819",
+          monthlyRent: Number(newTenantForm.rent || chosenBed?.monthlyRent || 7500),
+          securityDeposit: Number(newTenantForm.deposit ?? chosenBed?.securityDeposit ?? 0),
+          idProofType: newTenantForm.idProofType || "Aadhaar Card",
+          idProofNumber: newTenantForm.idProofNumber.trim() || undefined,
+          emergencyContact: newTenantForm.emergencyContact.trim() || undefined,
+          permanentAddress: newTenantForm.permanentAddress.trim() || undefined,
           agreementSigned: newTenantForm.agreement,
           policeVerificationStatus: newTenantForm.policeVerification ? "VERIFIED" : "PENDING",
         }),
       });
       if (res.ok) {
         setShowNewTenantModal(false);
-        triggerToast(`Tenant ${newTenantForm.name} onboarded! Bed ${newTenantForm.roomBed} is now OCCUPIED`);
+        triggerToast(
+          `Tenant ${newTenantForm.name} onboarded! Bed ${chosenBed?.bedNumber || newTenantForm.roomBed} is now OCCUPIED`
+        );
         loadStaffData();
       } else {
         const err = await res.json();
@@ -396,7 +414,7 @@ export default function StaffDashboardPage() {
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/owner");
+    router.replace("/owner");
     router.refresh();
   };
 
@@ -1296,7 +1314,7 @@ export default function StaffDashboardPage() {
       {/* MODAL: ONBOARD NEW TENANT */}
       {showNewTenantModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
@@ -1312,7 +1330,16 @@ export default function StaffDashboardPage() {
                 <label className="block font-bold text-slate-700 mb-1">Select Vacant Bed</label>
                 <select
                   value={newTenantForm.roomBed}
-                  onChange={(e) => setNewTenantForm({ ...newTenantForm, roomBed: e.target.value })}
+                  onChange={(e) => {
+                    const bedVal = e.target.value;
+                    const chosen = liveBeds.find((b: any) => (b.id || b.bedNumber) === bedVal);
+                    setNewTenantForm((prev) => ({
+                      ...prev,
+                      roomBed: bedVal,
+                      rent: Number(chosen?.monthlyRent ?? prev.rent ?? 7500),
+                      deposit: Number(chosen?.securityDeposit ?? prev.deposit ?? 15000),
+                    }));
+                  }}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-slate-900"
                 >
                   {liveBeds.filter((b) => b.status === "vacant").length > 0 ? (
@@ -1320,7 +1347,7 @@ export default function StaffDashboardPage() {
                       .filter((b) => b.status === "vacant")
                       .map((b) => (
                         <option key={b.id || b.bedNumber} value={b.id || b.bedNumber}>
-                          Room {b.roomNumber} · Bed {b.bedNumber} (Vacant)
+                          Room {b.roomNumber} · Bed {b.bedNumber} (₹{Number(b.monthlyRent || 0).toLocaleString("en-IN")}/mo)
                         </option>
                       ))
                   ) : (
@@ -1331,38 +1358,110 @@ export default function StaffDashboardPage() {
                 </select>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Tenant Full Name</label>
-                <input
-                  type="text"
-                  value={newTenantForm.name}
-                  onChange={(e) => setNewTenantForm({ ...newTenantForm, name: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tenant Full Name *</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Rohan Sharma"
+                    value={newTenantForm.name}
+                    onChange={(e) => setNewTenantForm({ ...newTenantForm, name: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Mobile Phone Number *</label>
+                  <input
+                    type="text"
+                    placeholder="10-digit mobile"
+                    value={newTenantForm.phone}
+                    onChange={(e) => setNewTenantForm({ ...newTenantForm, phone: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Email (Optional)</label>
+                  <input
+                    type="email"
+                    placeholder="tenant@example.com"
+                    value={newTenantForm.email}
+                    onChange={(e) => setNewTenantForm({ ...newTenantForm, email: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Emergency Contact</label>
+                  <input
+                    type="text"
+                    placeholder="Parent / Guardian phone"
+                    value={newTenantForm.emergencyContact}
+                    onChange={(e) => setNewTenantForm({ ...newTenantForm, emergencyContact: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">ID Proof Type</label>
+                  <select
+                    value={newTenantForm.idProofType}
+                    onChange={(e) => setNewTenantForm({ ...newTenantForm, idProofType: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  >
+                    <option value="Aadhaar Card">Aadhaar Card</option>
+                    <option value="PAN Card">PAN Card</option>
+                    <option value="Passport">Passport</option>
+                    <option value="Driving License">Driving License</option>
+                    <option value="Voter ID">Voter ID</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">ID Number</label>
+                  <input
+                    type="text"
+                    placeholder="Last 4 digits or ID #"
+                    value={newTenantForm.idProofNumber}
+                    onChange={(e) => setNewTenantForm({ ...newTenantForm, idProofNumber: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
+                  />
+                </div>
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Mobile Phone Number</label>
+                <label className="block font-bold text-slate-700 mb-1">Permanent Home Address (Optional)</label>
                 <input
                   type="text"
-                  value={newTenantForm.phone}
-                  onChange={(e) => setNewTenantForm({ ...newTenantForm, phone: e.target.value })}
+                  placeholder="House/Street, City, State"
+                  value={newTenantForm.permanentAddress}
+                  onChange={(e) => setNewTenantForm({ ...newTenantForm, permanentAddress: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Rent / Month</label>
-                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-blue-600 text-sm">
-                    ₹7,500
-                  </div>
+                  <label className="block font-bold text-slate-700 mb-1">Rent / Month (₹)</label>
+                  <input
+                    type="number"
+                    min={500}
+                    value={newTenantForm.rent}
+                    onChange={(e) => setNewTenantForm({ ...newTenantForm, rent: Number(e.target.value) || 0 })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-blue-600 text-sm"
+                  />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Security Deposit</label>
-                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm">
-                    ₹15,000
-                  </div>
+                  <label className="block font-bold text-slate-700 mb-1">Security Deposit (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newTenantForm.deposit}
+                    onChange={(e) => setNewTenantForm({ ...newTenantForm, deposit: Number(e.target.value) || 0 })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-slate-900 text-sm"
+                  />
                 </div>
               </div>
 
