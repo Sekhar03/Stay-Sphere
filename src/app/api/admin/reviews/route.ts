@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function GET(req: NextRequest) {
   try {
@@ -50,6 +51,12 @@ export async function PATCH(req: NextRequest) {
       },
     });
 
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${updated.propertyId}`),
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
+
     return NextResponse.json({ review: updated });
   } catch (error) {
     console.error("Admin moderate review error:", error);
@@ -69,8 +76,9 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: "Review ID required" }, { status: 400 });
     }
 
-    await prisma.review.delete({
+    const deletedReview = await prisma.review.delete({
       where: { id: reviewId },
+      select: { propertyId: true },
     });
 
     await prisma.auditLog.create({
@@ -81,6 +89,12 @@ export async function DELETE(req: NextRequest) {
         entityId: reviewId,
       },
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${deletedReview.propertyId}`),
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
 
     return NextResponse.json({ message: "Review deleted successfully" });
   } catch (error) {

@@ -3,18 +3,22 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
-import { Role, BedStatus } from "@/lib/constants";
+import { Role, BedStatus, BookingStatus, Permissions } from "@/lib/constants";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAuth([Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN]);
+    const auth = await requireAuth(
+      [Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN],
+      Permissions.BOOKING_CHECKOUT
+    );
     if ("errorResponse" in auth) return auth.errorResponse;
 
     const body = await req.json();
     const {
       bedId,
       allocationId,
-      depositAmount = 15000,
+      depositAmount,
       deductions = 0,
       deductionReason = "None",
       refundAmount,
@@ -79,7 +83,11 @@ export async function POST(req: NextRequest) {
     }
 
     const tenantUser = alloc?.tenantProfile?.user;
-    const parsedDeposit = Number(depositAmount);
+    const effectiveDeposit =
+      depositAmount !== undefined && depositAmount !== null && depositAmount !== ""
+        ? depositAmount
+        : Number(targetBed.room?.securityDeposit ?? 0);
+    const parsedDeposit = Number(effectiveDeposit);
     const parsedDeductions = Number(deductions);
     if (!Number.isFinite(parsedDeposit) || parsedDeposit < 0 || !Number.isFinite(parsedDeductions) || parsedDeductions < 0) {
       return NextResponse.json({ error: "Deposit and deductions must be non-negative numbers" }, { status: 400 });
@@ -127,6 +135,28 @@ export async function POST(req: NextRequest) {
         where: { currentBedId: targetBed.id },
         data: { currentBedId: null },
       });
+
+      if (alloc?.bookingId) {
+        const booking = await tx.booking.findUnique({
+          where: { id: alloc.bookingId },
+          select: { id: true, status: true },
+        });
+        if (booking && booking.status !== BookingStatus.COMPLETED && booking.status !== BookingStatus.CANCELLED) {
+          await tx.booking.update({
+            where: { id: booking.id },
+            data: { status: BookingStatus.COMPLETED },
+          });
+          await tx.bookingStatusHistory.create({
+            data: {
+              bookingId: booking.id,
+              fromStatus: booking.status,
+              toStatus: BookingStatus.COMPLETED,
+              changedBy: auth.user.name,
+              remarks: "Resident checked out and deposit settled",
+            },
+          });
+        }
+      }
     });
 
     // 5. Notify the departing tenant
@@ -155,8 +185,8 @@ export async function POST(req: NextRequest) {
         metadata: JSON.stringify({
           bedNumber: targetBed.bedNumber,
           tenantName: tenantUser?.name,
-          depositAmount,
-          deductions,
+          depositAmount: parsedDeposit,
+          deductions: parsedDeductions,
           deductionReason,
           finalRefund,
           paymentMethod,
@@ -164,6 +194,13 @@ export async function POST(req: NextRequest) {
         }),
       },
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${targetBed.room.propertyId}`),
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
 
     return NextResponse.json({
       message: "Checkout processed and bed is now AVAILABLE",

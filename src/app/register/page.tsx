@@ -1789,8 +1789,11 @@ function RegisterForm() {
               maxFiles={30}
               onMediaChange={(items) => {
                 setUploadedMediaItems(items);
-                // Keep images[] in sync for submission (store URLs)
-                setImages(items.map((m) => m.url).filter(Boolean) as string[]);
+                // Keep cover image first so backend creates the chosen photo as cover
+                const sorted = [...items].sort((a, b) =>
+                  a.isCover === b.isCover ? 0 : a.isCover ? -1 : 1
+                );
+                setImages(sorted.map((m) => m.url).filter(Boolean) as string[]);
               }}
             />
           </div>

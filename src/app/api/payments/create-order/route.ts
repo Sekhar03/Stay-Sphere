@@ -4,9 +4,10 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { createPaymentOrderSchema } from "@/lib/validators";
 import { createUpiOrder } from "@/lib/payments/upi-gateway";
-import { PaymentStatus, PaymentType, Role } from "@/lib/constants";
+import { BedStatus, BookingStatus, PaymentStatus, PaymentType, Role } from "@/lib/constants";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import { generateSecureReference } from "@/lib/billing/split";
+import { releaseExpiredBedHolds } from "@/lib/bookings/bedHoldManager";
 
 export async function POST(req: NextRequest) {
   try {
@@ -26,15 +27,63 @@ export async function POST(req: NextRequest) {
     // customer_mobile: passed from client or fallback
     const customerMobile = data.customerMobile || "9999999999";
 
-    if (!data.bookingId && !data.invoiceId && auth.user.role !== Role.SUPER_ADMIN) {
+    if (
+      !data.bookingId &&
+      !data.invoiceId &&
+      !data.rentScheduleId &&
+      data.paymentType !== PaymentType.SECURITY_DEPOSIT &&
+      auth.user.role !== Role.SUPER_ADMIN
+    ) {
       return NextResponse.json(
-        { error: "A valid bookingId or invoiceId is required to initiate payment." },
+        { error: "A valid bookingId, invoiceId, or rentScheduleId is required to initiate payment." },
         { status: 400 }
       );
     }
 
     // Fulfill Step 14: Enforce payment amount & ownership strictly from server DB records
     let verifiedAmount = Number(data.amount);
+    let resolvedBookingId = data.bookingId;
+    let resolvedInvoiceId = data.invoiceId;
+
+    if (!data.bookingId && !data.invoiceId && !data.rentScheduleId && data.paymentType === PaymentType.SECURITY_DEPOSIT) {
+      const tenantProfile = await prisma.tenantProfile.findUnique({
+        where: { userId: auth.user.userId },
+        include: {
+          currentBed: { include: { room: { include: { property: true } } } },
+          allocations: {
+            where: { isActive: true },
+            orderBy: { checkInDate: "desc" },
+            take: 1,
+            include: { bed: { include: { room: { include: { property: true } } } } },
+          },
+        },
+      });
+      const activeRoom = tenantProfile?.currentBed?.room || tenantProfile?.allocations?.[0]?.bed?.room;
+      const activeProperty = activeRoom?.property;
+      const depositDue = Number(activeRoom?.securityDeposit ?? activeProperty?.securityDeposit ?? 0);
+
+      if (!tenantProfile || depositDue <= 0) {
+        return NextResponse.json(
+          { error: "No active stay or pending security deposit found for your account." },
+          { status: 400 }
+        );
+      }
+
+      const invoiceNumber = generateSecureReference(`DEP-${new Date().getUTCFullYear()}`, 4);
+      const depositInvoice = await prisma.invoice.create({
+        data: {
+          invoiceNumber,
+          tenantProfileId: tenantProfile.id,
+          amount: depositDue,
+          taxAmount: 0,
+          totalAmount: depositDue,
+          isPaid: false,
+        },
+      });
+      resolvedInvoiceId = depositInvoice.id;
+      verifiedAmount = depositDue;
+    }
+
     if (data.bookingId) {
       const booking = await prisma.booking.findUnique({
         where: { id: data.bookingId },
@@ -46,6 +95,36 @@ export async function POST(req: NextRequest) {
       if (booking.tenantUserId !== auth.user.userId && auth.user.role !== Role.SUPER_ADMIN) {
         return NextResponse.json({ error: "Forbidden: Not your booking" }, { status: 403 });
       }
+
+      if (["EXPIRED", "CANCELLED", "REJECTED", "NO_SHOW", "COMPLETED"].includes(booking.status)) {
+        return NextResponse.json(
+          { error: `Cannot pay for a booking that is ${booking.status.toLowerCase()}.` },
+          { status: 400 }
+        );
+      }
+
+      if (
+        data.paymentType === PaymentType.BOOKING_ADVANCE &&
+        (booking.status === BookingStatus.CONFIRMED || booking.status === "CHECKED_IN")
+      ) {
+        return NextResponse.json(
+          { error: "Booking token advance has already been confirmed for this booking." },
+          { status: 400 }
+        );
+      }
+
+      if (
+        booking.status === BookingStatus.AWAITING_PAYMENT &&
+        booking.lockExpiresAt &&
+        booking.lockExpiresAt <= new Date()
+      ) {
+        await releaseExpiredBedHolds({ force: true });
+        return NextResponse.json(
+          { error: "Your 15-minute bed reservation hold has expired. Please start a fresh booking." },
+          { status: 409 }
+        );
+      }
+
       if (data.paymentType === PaymentType.BOOKING_ADVANCE) {
         verifiedAmount = Number(booking.bookingAmount || 2000);
       } else if (data.paymentType === PaymentType.SECURITY_DEPOSIT) {
@@ -64,16 +143,64 @@ export async function POST(req: NextRequest) {
       if (invoice.tenantProfile.userId !== auth.user.userId && auth.user.role !== Role.SUPER_ADMIN) {
         return NextResponse.json({ error: "Forbidden: Not your invoice" }, { status: 403 });
       }
+      if (invoice.isPaid) {
+        return NextResponse.json({ error: "This invoice is already paid." }, { status: 400 });
+      }
       verifiedAmount = Number(invoice.totalAmount);
+    } else if (data.rentScheduleId) {
+      const schedule = await prisma.rentSchedule.findUnique({
+        where: { id: data.rentScheduleId },
+        include: {
+          tenantProfile: { select: { id: true, userId: true } },
+          invoices: {
+            where: { isPaid: false },
+            orderBy: { createdAt: "desc" },
+            take: 1,
+          },
+        },
+      });
+      if (!schedule) {
+        return NextResponse.json({ error: "Rent schedule not found" }, { status: 404 });
+      }
+      if (schedule.tenantProfile.userId !== auth.user.userId && auth.user.role !== Role.SUPER_ADMIN) {
+        return NextResponse.json({ error: "Forbidden: Not your rent schedule" }, { status: 403 });
+      }
+      if (schedule.status === "PAID" || schedule.status === "WAIVED") {
+        return NextResponse.json({ error: "This rent schedule is already settled." }, { status: 400 });
+      }
+
+      const scheduleDue = Number(schedule.totalPayable || schedule.amount || 0);
+      if (scheduleDue <= 0) {
+        return NextResponse.json({ error: "Rent schedule has no pending balance." }, { status: 400 });
+      }
+
+      let invoice = schedule.invoices?.[0];
+      if (!invoice || Number(invoice.totalAmount) !== scheduleDue) {
+        const invoiceNumber = generateSecureReference(`INV-${new Date().getUTCFullYear()}`, 4);
+        invoice = await prisma.invoice.create({
+          data: {
+            invoiceNumber,
+            tenantProfileId: schedule.tenantProfile.id,
+            rentScheduleId: schedule.id,
+            amount: scheduleDue,
+            taxAmount: 0,
+            totalAmount: scheduleDue,
+            isPaid: false,
+          },
+        });
+      }
+
+      resolvedInvoiceId = invoice.id;
+      verifiedAmount = scheduleDue;
     }
 
     // Reuse an unexpired PENDING order (< 10 min old) for the same booking/invoice to avoid duplicate orders
-    if (data.bookingId || data.invoiceId) {
+    if (resolvedBookingId || resolvedInvoiceId) {
       const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
       const existingPending = await prisma.payment.findFirst({
         where: {
-          bookingId: data.bookingId || undefined,
-          invoiceId: data.invoiceId || undefined,
+          bookingId: resolvedBookingId || undefined,
+          invoiceId: resolvedInvoiceId || undefined,
           paymentType: data.paymentType as PaymentType,
           status: PaymentStatus.PENDING,
           amount: verifiedAmount,
@@ -92,6 +219,7 @@ export async function POST(req: NextRequest) {
           currency: "INR",
           receiptNumber: existingPending.receiptNumber,
           paymentId: existingPending.id,
+          invoiceId: resolvedInvoiceId,
           reused: true,
         });
       }
@@ -111,8 +239,8 @@ export async function POST(req: NextRequest) {
     // Save pending payment record in DB
     const payment = await prisma.payment.create({
       data: {
-        bookingId: data.bookingId,
-        invoiceId: data.invoiceId,
+        bookingId: resolvedBookingId,
+        invoiceId: resolvedInvoiceId,
         paymentType: data.paymentType as PaymentType,
         amount: verifiedAmount,
         currency: "INR",
@@ -132,6 +260,7 @@ export async function POST(req: NextRequest) {
       currency: "INR",
       receiptNumber: clientOrderId,
       paymentId: payment.id,
+      invoiceId: resolvedInvoiceId,
     });
   } catch (error: any) {
     if (error?.errors) {

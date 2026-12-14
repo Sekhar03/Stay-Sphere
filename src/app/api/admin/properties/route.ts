@@ -26,11 +26,11 @@ export async function GET(req: NextRequest) {
     }
     if (search) {
       where.OR = [
-        { name: { contains: search } },
-        { slug: { contains: search } },
-        { address: { locality: { contains: search } } },
-        { address: { city: { contains: search } } },
-        { owner: { user: { name: { contains: search } } } },
+        { name: { contains: search, mode: "insensitive" } },
+        { slug: { contains: search, mode: "insensitive" } },
+        { address: { locality: { contains: search, mode: "insensitive" } } },
+        { address: { city: { contains: search, mode: "insensitive" } } },
+        { owner: { user: { name: { contains: search, mode: "insensitive" } } } },
       ];
     }
 

@@ -120,8 +120,8 @@ export default function PropertyDetailsPage() {
           );
           if (firstAvailBed) {
             setSelectedBedId(firstAvailBed.id);
-          } else if (roomWithAvailBed.beds?.[0]) {
-            setSelectedBedId(roomWithAvailBed.beds[0].id);
+          } else {
+            setSelectedBedId(null);
           }
         }
       })
@@ -158,7 +158,11 @@ export default function PropertyDetailsPage() {
 
   const activeRoom = property.rooms?.find((r: any) => r.id === selectedRoomId);
   const activeBed = activeRoom?.beds?.find((b: any) => b.id === selectedBedId);
+  const foodIncluded = Boolean(
+    property.foodIncluded ?? (property.foodOption && property.foodOption !== "NONE")
+  );
   const virtualTourUrl =
+    property.virtualTours?.[0]?.assetUrl ||
     property.virtualTours?.[0]?.panoramaUrl ||
     "https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=2000&q=80";
 
@@ -644,19 +648,19 @@ export default function PropertyDetailsPage() {
                         Food &amp; Dining Service
                       </h3>
                       <p className="text-xs text-slate-500">
-                        {property.foodIncluded
+                        {foodIncluded
                           ? "Hygienic home-style food audited for health and freshness"
                           : "Self-cooking facilities available for residents"}
                       </p>
                     </div>
                     <span className="text-[11px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md">
-                      {property.foodIncluded
+                      {foodIncluded
                         ? `${titleCase(property.foodOption || "THREE_MEALS")} Included`
                         : "No Food / Self-Cooking"}
                     </span>
                   </div>
 
-                  {property.foodIncluded ? (
+                  {foodIncluded ? (
                     (() => {
                       const menu: {
                         breakfast?: string[];
@@ -743,7 +747,7 @@ export default function PropertyDetailsPage() {
                     <div className="p-2.5 bg-slate-50 rounded-md border border-slate-200">
                       <span className="text-slate-500">Gate timings:</span>
                       <p className="font-medium text-slate-900 mt-0.5">
-                        {property.gateCloseTime || "11:00 PM (Biometric access 24/7)"}
+                        {property.gateClosingTime || property.gateCloseTime || "11:00 PM (Biometric access 24/7)"}
                       </p>
                     </div>
                   </div>
@@ -886,10 +890,10 @@ export default function PropertyDetailsPage() {
               {/* Move-in Estimator */}
               <MoveInCostBreakdown
                 monthlyRent={Number(activeRoom?.monthlyRent || property.startingRent || 6500)}
-                securityDeposit={Number(property.securityDeposit || 5000)}
+                securityDeposit={Number(activeRoom?.securityDeposit ?? property.securityDeposit ?? 5000)}
                 tokenAmount={2000}
                 sharingType={activeRoom?.sharingType || "Room"}
-                foodIncluded={property.foodIncluded}
+                foodIncluded={foodIncluded}
               />
 
               {/* Room Sharing & Bed Selector inside Booking Widget */}
@@ -1035,7 +1039,7 @@ export default function PropertyDetailsPage() {
                   </div>
 
                   <UpiCheckoutButton
-                    amount={2000}
+                    amount={Number(createdBooking.bookingAmount || 2000)}
                     paymentType="BOOKING_ADVANCE"
                     bookingId={createdBooking.id}
                     userEmail={currentUser?.email}
@@ -1044,7 +1048,7 @@ export default function PropertyDetailsPage() {
                     onSuccess={() => {
                       setBookingStep("SUCCESS");
                     }}
-                    buttonText="Pay ₹2,000 advance via UPI"
+                    buttonText={`Pay ₹${Number(createdBooking.bookingAmount || 2000).toLocaleString("en-IN")} advance via UPI`}
                     className="w-full py-2.5"
                   />
                 </div>

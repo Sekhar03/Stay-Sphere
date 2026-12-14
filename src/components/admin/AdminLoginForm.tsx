@@ -92,7 +92,12 @@ export default function AdminLoginForm({ onLoginSuccess }: AdminLoginFormProps) 
             currentRole={deniedRole}
             primaryAction={{
               label: "Go to Your Dashboard",
-              href: deniedRole === "OWNER" ? "/owner/dashboard" : "/dashboard",
+              href:
+                deniedRole === "PG_OWNER" || deniedRole === "OWNER"
+                  ? "/owner/dashboard"
+                  : deniedRole === "PG_STAFF"
+                  ? "/staff/dashboard"
+                  : "/dashboard",
             }}
             secondaryAction={{
               label: "Switch Account",

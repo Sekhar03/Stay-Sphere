@@ -100,12 +100,16 @@ export async function GET(req: NextRequest) {
           prisma.rentSchedule.findMany({
             where: {
               tenantProfile: {
-                currentBed: { room: { propertyId: { in: propertyIds } } },
+                OR: [
+                  { currentBed: { room: { propertyId: { in: propertyIds } } } },
+                  { allocations: { some: { bed: { room: { propertyId: { in: propertyIds } } } } } },
+                ],
               },
             },
             select: {
               status: true,
               amount: true,
+              totalPayable: true,
               dueDate: true,
             },
           }),
@@ -124,17 +128,18 @@ export async function GET(req: NextRequest) {
         const nowMs = Date.now();
 
         rentSchedules.forEach((rs) => {
+          const scheduleAmount = Number(rs.totalPayable ?? rs.amount ?? 0);
           if (rs.status === "PAID") {
-            totalMonthlyRentCollected += rs.amount;
-          } else {
-            totalPendingRent += rs.amount;
+            totalMonthlyRentCollected += scheduleAmount;
+          } else if (rs.status !== "WAIVED") {
+            totalPendingRent += scheduleAmount;
             const overdueDays = Math.max(
               0,
               Math.floor((nowMs - new Date(rs.dueDate).getTime()) / (1000 * 60 * 60 * 24))
             );
-            if (overdueDays <= 7) duesAging.bucket0to7 += rs.amount;
-            else if (overdueDays <= 30) duesAging.bucket8to30 += rs.amount;
-            else duesAging.bucket30Plus += rs.amount;
+            if (overdueDays <= 7) duesAging.bucket0to7 += scheduleAmount;
+            else if (overdueDays <= 30) duesAging.bucket8to30 += scheduleAmount;
+            else duesAging.bucket30Plus += scheduleAmount;
           }
         });
 

@@ -86,6 +86,21 @@ export async function sendEmail({ to, subject, html, template, rentScheduleId }:
 // Professional HTML Email Templates
 // -----------------------------------------------------------------
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeHref(url: string): string {
+  const trimmed = String(url ?? "").trim();
+  if (/^https?:\/\//i.test(trimmed)) return escapeHtml(trimmed);
+  return "#";
+}
+
 export function getRentReminderTemplate(params: {
   tenantName: string;
   propertyName: string;
@@ -96,6 +111,11 @@ export function getRentReminderTemplate(params: {
   payUrl: string;
 }) {
   const { tenantName, propertyName, roomNumber, amount, dueDate, status, payUrl } = params;
+  const safeTenantName = escapeHtml(tenantName);
+  const safePropertyName = escapeHtml(propertyName);
+  const safeRoomNumber = escapeHtml(roomNumber);
+  const safeDueDate = escapeHtml(dueDate);
+  const safePayUrl = safeHref(payUrl);
 
   let headerColor = "#2563eb"; // Blue
   let alertText = "Upcoming Monthly Rent Reminder";
@@ -132,17 +152,17 @@ export function getRentReminderTemplate(params: {
           <p style="margin: 0; opacity: 0.9;">${alertText}</p>
         </div>
         <div class="body">
-          <p>Hi <strong>${tenantName}</strong>,</p>
-          <p>This is a notification regarding your monthly accommodation dues for <strong>${propertyName}</strong> (Room: ${roomNumber}).</p>
+          <p>Hi <strong>${safeTenantName}</strong>,</p>
+          <p>This is a notification regarding your monthly accommodation dues for <strong>${safePropertyName}</strong> (Room: ${safeRoomNumber}).</p>
           
           <div class="details-box">
-            <div class="row"><span>Due Date:</span> <strong>${dueDate}</strong></div>
+            <div class="row"><span>Due Date:</span> <strong>${safeDueDate}</strong></div>
             <div class="row"><span>Total Payable:</span> <strong style="color: #2563eb; font-size: 18px;">₹${amount.toLocaleString("en-IN")}</strong></div>
           </div>
 
-          <p>To avoid any late fees or disruptions to your amenities, please complete your payment online via Razorpay using the link below:</p>
+          <p>To avoid any late fees or disruptions to your amenities, please complete your payment online via UPI using the link below:</p>
           
-          <a href="${payUrl}" class="btn">Pay Rent Online</a>
+          <a href="${safePayUrl}" class="btn">Pay Rent Online</a>
         </div>
         <div class="footer">
           StaySphere Automated Billing Engine • Secured by UPI Gateway & SSL<br />
@@ -163,6 +183,11 @@ export function getBookingConfirmationTemplate(params: {
   roomDetails: string;
 }) {
   const { tenantName, propertyName, bookingRef, checkInDate, amountPaid, roomDetails } = params;
+  const safeTenantName = escapeHtml(tenantName);
+  const safePropertyName = escapeHtml(propertyName);
+  const safeBookingRef = escapeHtml(bookingRef);
+  const safeCheckInDate = escapeHtml(checkInDate);
+  const safeRoomDetails = escapeHtml(roomDetails);
   return `
     <!DOCTYPE html>
     <html>
@@ -184,12 +209,12 @@ export function getBookingConfirmationTemplate(params: {
           <p style="margin: 6px 0 0; opacity: 0.95;">Booking Confirmed 🎉</p>
         </div>
         <div class="body">
-          <p>Congratulations <strong>${tenantName}</strong>,</p>
-          <p>Your stay at <strong>${propertyName}</strong> is confirmed. Here are your booking details:</p>
+          <p>Congratulations <strong>${safeTenantName}</strong>,</p>
+          <p>Your stay at <strong>${safePropertyName}</strong> is confirmed. Here are your booking details:</p>
           <div class="details-box">
-            <p style="margin: 4px 0;"><strong>Booking Ref:</strong> ${bookingRef}</p>
-            <p style="margin: 4px 0;"><strong>Room:</strong> ${roomDetails}</p>
-            <p style="margin: 4px 0;"><strong>Check-in Date:</strong> ${checkInDate}</p>
+            <p style="margin: 4px 0;"><strong>Booking Ref:</strong> ${safeBookingRef}</p>
+            <p style="margin: 4px 0;"><strong>Room:</strong> ${safeRoomDetails}</p>
+            <p style="margin: 4px 0;"><strong>Check-in Date:</strong> ${safeCheckInDate}</p>
             <p style="margin: 4px 0;"><strong>Amount Paid:</strong> ₹${amountPaid.toLocaleString("en-IN")}</p>
           </div>
           <p>Please remember to bring your government ID proof for check-in verification.</p>
@@ -214,6 +239,11 @@ export function getAccountApprovalTemplate(params: {
   const { userName, userEmail, role, loginUrl, propertyName, temporaryPassword } = params;
   const isOwner = role === "PG_OWNER";
   const roleName = isOwner ? "PG Property Owner & Host" : "StaySphere Resident";
+  const safeUserName = escapeHtml(userName);
+  const safeUserEmail = escapeHtml(userEmail);
+  const safePropertyName = propertyName ? escapeHtml(propertyName) : "";
+  const safeTempPassword = temporaryPassword ? escapeHtml(temporaryPassword) : "";
+  const safeLoginUrl = safeHref(loginUrl);
 
   return `
     <!DOCTYPE html>
@@ -245,10 +275,10 @@ export function getAccountApprovalTemplate(params: {
           <div class="badge">Account Approved & Verified</div>
         </div>
         <div class="body">
-          <div class="welcome">Welcome aboard, ${userName}!</div>
+          <div class="welcome">Welcome aboard, ${safeUserName}!</div>
           <p>
             Great news! Your account registration and KYC documentation have been reviewed and <strong>approved by the administrator</strong>. 
-            ${propertyName ? `Your listing for <strong>${propertyName}</strong> is now cleared and published!` : "You now have full verified access to our platform."}
+            ${safePropertyName ? `Your listing for <strong>${safePropertyName}</strong> is now cleared and published!` : "You now have full verified access to our platform."}
           </p>
 
           <div class="credentials-box">
@@ -257,7 +287,7 @@ export function getAccountApprovalTemplate(params: {
             </div>
             <div class="cred-row">
               <span class="cred-label">Registered Email:</span>
-              <span class="cred-value">${userEmail}</span>
+              <span class="cred-value">${safeUserEmail}</span>
             </div>
             <div class="cred-row">
               <span class="cred-label">Account Role:</span>
@@ -269,11 +299,11 @@ export function getAccountApprovalTemplate(params: {
             </div>
             <div class="cred-row">
               <span class="cred-label">Password:</span>
-              <span class="cred-value">${temporaryPassword || "Your password created during registration"}</span>
+              <span class="cred-value">${safeTempPassword || "Your password created during registration"}</span>
             </div>
             <div class="cred-row">
               <span class="cred-label">Portal Sign-in:</span>
-              <span class="cred-value"><a href="${loginUrl}" style="color: #2563eb; text-decoration: none;">${loginUrl}</a></span>
+              <span class="cred-value"><a href="${safeLoginUrl}" style="color: #2563eb; text-decoration: none;">${escapeHtml(loginUrl)}</a></span>
             </div>
           </div>
 
@@ -284,7 +314,7 @@ export function getAccountApprovalTemplate(params: {
             }
           </p>
 
-          <a href="${loginUrl}" class="btn">Sign In to Your Account</a>
+          <a href="${safeLoginUrl}" class="btn">Sign In to Your Account</a>
 
           <div class="notice">
             🔒 <strong>Security Tip:</strong> Keep your login credentials confidential. You can update your password anytime under your Account Settings.
@@ -306,7 +336,10 @@ export function getAccountRejectionTemplate(params: {
   rejectionReason: string;
   supportEmail?: string;
 }) {
-  const { userName, userEmail, rejectionReason, supportEmail = "support@staysphere.in" } = params;
+  const { userName, rejectionReason, supportEmail = "support@staysphere.in" } = params;
+  const safeUserName = escapeHtml(userName);
+  const safeReason = escapeHtml(rejectionReason);
+  const safeSupportEmail = escapeHtml(supportEmail);
 
   return `
     <!DOCTYPE html>
@@ -330,16 +363,16 @@ export function getAccountRejectionTemplate(params: {
           <p style="margin: 6px 0 0; opacity: 0.95;">Account Application Status Update</p>
         </div>
         <div class="body">
-          <p>Dear <strong>${userName}</strong>,</p>
+          <p>Dear <strong>${safeUserName}</strong>,</p>
           <p>Thank you for submitting your account and KYC details for verification on StaySphere.</p>
           <p>Upon reviewing your submitted documentation, our administrative team was unable to approve your application at this time.</p>
           
           <div class="box">
             <strong>Reason for Action:</strong>
-            <p style="margin: 8px 0 0;">${rejectionReason}</p>
+            <p style="margin: 8px 0 0;">${safeReason}</p>
           </div>
 
-          <p>If you believe this is in error or if you have revised KYC / property documentation to submit, please reply directly to this email or contact support at <a href="mailto:${supportEmail}">${supportEmail}</a>.</p>
+          <p>If you believe this is in error or if you have revised KYC / property documentation to submit, please reply directly to this email or contact support at <a href="mailto:${safeSupportEmail}">${safeSupportEmail}</a>.</p>
         </div>
         <div class="footer">
           StaySphere Verification & Compliance Desk

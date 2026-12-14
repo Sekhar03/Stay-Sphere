@@ -52,6 +52,7 @@ export default function TenantDashboard() {
   const [bookings, setBookings] = useState<any[]>([]);
   const [tickets, setTickets] = useState<any[]>([]);
   const [announcements, setAnnouncements] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<any[]>([]);
   const [reviews, setReviews] = useState<any[]>([]);
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -186,12 +187,9 @@ export default function TenantDashboard() {
     | "profile"
   >("dashboard");
 
-  // Feature States (Online Rent, Electricity Split, Meal Menu)
+  // Feature States (Online Rent, Meal Menu)
   const [autoPayEnabled, setAutoPayEnabled] = useState(true);
-  const [showReceiptModal, setShowReceiptModal] = useState<string | null>(null);
-  const [electricityPaid, setElectricityPaid] = useState(false);
-  const [showMeterPhotoModal, setShowMeterPhotoModal] = useState(false);
-  const [selectedMenuDay, setSelectedMenuDay] = useState(10);
+  const [showReceiptModal, setShowReceiptModal] = useState<any | null>(null);
   const [mealRating, setMealRating] = useState<number>(4);
   const [skipMealToday, setSkipMealToday] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -214,7 +212,7 @@ export default function TenantDashboard() {
   const [ticketCategory, setTicketCategory] = useState("PLUMBING");
   const [ticketTitle, setTicketTitle] = useState("");
   const [ticketDescription, setTicketDescription] = useState("");
-  const [ticketPhoto, setTicketPhoto] = useState<string | null>("/images/meter.jpg");
+  const [ticketPhoto, setTicketPhoto] = useState<string | null>(null);
   const [ticketSubmitting, setTicketSubmitting] = useState(false);
   const [ticketSuccess, setTicketSuccess] = useState<string | null>(null);
 
@@ -280,6 +278,25 @@ export default function TenantDashboard() {
   };
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get("tab");
+      const validTabs = [
+        "dashboard",
+        "accommodation",
+        "bookings",
+        "rent",
+        "electricity",
+        "mess",
+        "notifications",
+        "maintenance",
+        "reviews",
+        "profile",
+      ];
+      if (tabParam && validTabs.includes(tabParam)) {
+        setActiveTab(tabParam as any);
+      }
+    }
     loadDashboardData();
   }, []);
 
@@ -301,9 +318,14 @@ export default function TenantDashboard() {
         return;
       }
 
+      let loadedProfile: any = null;
+      let loadedBookings: any[] = [];
+
       if (rentRes.ok) {
         const rentData = await rentRes.json();
+        loadedProfile = rentData.tenantProfile;
         setProfile(rentData.tenantProfile);
+        setNotifications(rentData.notifications || []);
       }
       if (ticketRes.ok) {
         const ticketData = await ticketRes.json();
@@ -311,7 +333,8 @@ export default function TenantDashboard() {
       }
       if (bookingsRes.ok) {
         const bookData = await bookingsRes.json();
-        setBookings(bookData.bookings || []);
+        loadedBookings = bookData.bookings || [];
+        setBookings(loadedBookings);
       }
       if (annRes.ok) {
         const annData = await annRes.json();
@@ -329,6 +352,7 @@ export default function TenantDashboard() {
         const kData = await kycRes.json();
         setKycStatusData(kData);
         if (kData.profile) {
+          loadedProfile = { ...loadedProfile, ...kData.profile };
           setProfile((prev: any) => ({ ...prev, ...kData.profile }));
           setKycIdType(kData.profile.idProofType || "Aadhaar Card");
           setKycIdNumber(kData.profile.idProofNumber || "");
@@ -336,6 +360,26 @@ export default function TenantDashboard() {
           setKycDocUrl(kData.profile.idProofDocumentUrl || "");
         }
       }
+
+      // Sync checklist states from persisted DB data
+      setAgreementAccepted(Boolean(loadedProfile?.tcAcceptedAt));
+      const hasPaidDepositInvoice = Boolean(
+        loadedProfile?.invoices?.some(
+          (inv: any) =>
+            inv.isPaid &&
+            inv.payments?.some(
+              (p: any) => p.paymentType === "SECURITY_DEPOSIT" && p.status === "SUCCESS"
+            )
+        )
+      );
+      const hasPaidDepositBooking = Boolean(
+        loadedBookings.some((b: any) =>
+          b.payments?.some(
+            (p: any) => p.paymentType === "SECURITY_DEPOSIT" && p.status === "SUCCESS"
+          )
+        )
+      );
+      setDepositPaid(hasPaidDepositInvoice || hasPaidDepositBooking);
     } catch (e) {
       console.error("Dashboard error:", e);
     } finally {
@@ -458,14 +502,23 @@ export default function TenantDashboard() {
 
   const handleCreateReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!profile?.currentBed?.room?.property?.id) return;
+    const targetPropertyId =
+      profile?.currentBed?.room?.property?.id ||
+      profile?.allocations?.[0]?.bed?.room?.property?.id ||
+      bookings.find((b: any) => ["CONFIRMED", "CHECKED_IN", "COMPLETED"].includes(b.status))?.propertyId;
+
+    if (!targetPropertyId) {
+      triggerToast("Reviews can only be submitted after confirming or staying at a property.");
+      return;
+    }
+
     setReviewSubmitting(true);
     try {
       const res = await fetch("/api/reviews", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          propertyId: profile.currentBed.room.property.id,
+          propertyId: targetPropertyId,
           rating: Number(reviewRating),
           comment: reviewComment,
         }),
@@ -473,10 +526,14 @@ export default function TenantDashboard() {
       if (res.ok) {
         setReviewComment("");
         setShowReviewModal(false);
-        alert("Thank you! Your review has been submitted.");
+        triggerToast("Thank you! Your review has been submitted.");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        triggerToast(err.error || "Failed to submit review");
       }
     } catch (e) {
       console.error(e);
+      triggerToast("Error submitting review");
     } finally {
       setReviewSubmitting(false);
     }
@@ -504,9 +561,27 @@ export default function TenantDashboard() {
   const currentStay = profile?.currentBed || profile?.allocations?.[0]?.bed;
   const property = currentStay?.room?.property;
   const room = currentStay?.room;
+  const activeMonthlyRent = Number(
+    profile?.allocations?.[0]?.monthlyRent ?? room?.monthlyRent ?? property?.startingRent ?? 0
+  );
+  const activeSecurityDeposit = Number(
+    room?.securityDeposit ?? property?.securityDeposit ?? 0
+  );
+  const activeBookingForPayment = bookings.find((b: any) =>
+    ["AWAITING_PAYMENT", "CONFIRMED", "CHECKED_IN"].includes(b.status)
+  );
+  const pendingAdvanceBooking = bookings.find(
+    (b: any) => b.status === "AWAITING_PAYMENT" || b.status === "PENDING"
+  );
+  const electricityNotifications = notifications.filter((n: any) =>
+    String(n.title || "").toLowerCase().includes("electricity")
+  );
+  const paidRentSchedules = (profile?.rentSchedules || []).filter((s: any) => s.status === "PAID");
 
-  // Find latest unpaid rent
-  const unpaidRent = profile?.rentSchedules?.find((s: any) => s.status !== "PAID");
+  // Find latest unpaid rent (excluding PAID and WAIVED)
+  const unpaidRent = profile?.rentSchedules?.find(
+    (s: any) => s.status !== "PAID" && s.status !== "WAIVED"
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row text-slate-800">
@@ -778,9 +853,22 @@ export default function TenantDashboard() {
                         </p>
                         <button
                           type="button"
-                          onClick={() => {
-                            setAgreementAccepted(true);
-                            triggerToast("Rental agreement accepted & timestamp recorded!");
+                          onClick={async () => {
+                            try {
+                              const res = await fetch("/api/user/kyc", {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ tcAccepted: true }),
+                              });
+                              if (res.ok) {
+                                setAgreementAccepted(true);
+                                triggerToast("Rental agreement accepted & timestamp recorded!");
+                              } else {
+                                triggerToast("Failed to save agreement acceptance");
+                              }
+                            } catch {
+                              triggerToast("Network error saving agreement");
+                            }
                           }}
                           className="w-full py-1.5 px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 font-bold text-[11px] text-slate-700 shadow-xs cursor-pointer"
                         >
@@ -803,23 +891,39 @@ export default function TenantDashboard() {
                           )}
                         </div>
                         <p className="text-[11px] text-slate-600 mb-3">
-                          {depositPaid ? "Deposit is held in escrow" : `Pay ₹${(Number(room?.securityDeposit) || 15000).toLocaleString("en-IN")} refundable deposit`}
+                          {depositPaid
+                            ? "Deposit is held in escrow"
+                            : activeSecurityDeposit > 0
+                            ? `Pay ₹${activeSecurityDeposit.toLocaleString("en-IN")} refundable deposit`
+                            : "Deposit settles at booking/move-in confirmation"}
                         </p>
                         {depositPaid ? (
                           <div className="text-center py-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-100 rounded-xl">
                             Receipt Generated
                           </div>
-                        ) : (
+                        ) : activeSecurityDeposit > 0 && (activeBookingForPayment || currentStay) ? (
                           <UpiCheckoutButton
-                            amount={Number(room?.securityDeposit) || 15000}
+                            amount={activeSecurityDeposit}
                             paymentType="SECURITY_DEPOSIT"
-                            buttonText={`Pay ₹${(Number(room?.securityDeposit) || 15000).toLocaleString("en-IN")} Deposit`}
+                            bookingId={activeBookingForPayment?.id}
+                            userEmail={currentUser?.email}
+                            userName={currentUser?.name}
+                            userPhone={currentUser?.phone}
+                            buttonText={`Pay ₹${activeSecurityDeposit.toLocaleString("en-IN")} Deposit`}
                             className="w-full py-1.5 text-[11px]"
                             onSuccess={() => {
                               setDepositPaid(true);
                               triggerToast("Security deposit paid successfully!");
+                              loadDashboardData();
                             }}
                           />
+                        ) : (
+                          <Link
+                            href="/"
+                            className="block text-center py-1.5 text-[11px] font-bold text-blue-700 bg-blue-100 rounded-xl hover:bg-blue-200"
+                          >
+                            Book a Room First →
+                          </Link>
                         )}
                       </div>
                     </div>
@@ -1188,16 +1292,16 @@ export default function TenantDashboard() {
                             {b.status}
                           </span>
 
-                          {b.status !== "CONFIRMED" && b.status !== "CANCELLED" && b.status !== "REJECTED" && (
+                          {(b.status === "AWAITING_PAYMENT" || b.status === "PENDING") && (
                             <div className="w-full sm:w-48">
                               <UpiCheckoutButton
-                                amount={2000}
+                                amount={Number(b.bookingAmount || 2000)}
                                 paymentType="BOOKING_ADVANCE"
                                 bookingId={b.id}
                                 userEmail={currentUser?.email}
                                 userName={currentUser?.name}
                                 userPhone={currentUser?.phone}
-                                buttonText="Pay ₹2,000 Advance"
+                                buttonText={`Pay ₹${Number(b.bookingAmount || 2000).toLocaleString("en-IN")} Advance`}
                                 className="py-2 px-3 text-[11px]"
                                 onSuccess={() => {
                                   triggerToast("Advance payment confirmed via UPI! Booking finalized.");
@@ -1243,18 +1347,29 @@ export default function TenantDashboard() {
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
-                            {currentStay?.room ? `Room ${currentStay.room.roomNumber} · Bed ${currentStay.bedNumber}` : "Room 203 · Bed B"}
+                            {currentStay?.room ? `Room ${currentStay.room.roomNumber} · Bed ${currentStay.bedNumber}` : "No Active Room Assigned"}
                           </span>
                           <span className="text-xs text-slate-500 font-medium">Monthly Rent</span>
                         </div>
-                        <div className="text-2xl font-black text-slate-900 mt-1">₹8,500 <span className="text-xs font-normal text-slate-500">/ month</span></div>
-                        <div className="text-xs text-slate-500 mt-0.5">Base rent ₹7,500 + Food charges ₹1,000</div>
+                        <div className="text-2xl font-black text-slate-900 mt-1">
+                          ₹{activeMonthlyRent.toLocaleString("en-IN")}{" "}
+                          <span className="text-xs font-normal text-slate-500">/ month</span>
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5">
+                          {property?.name ? `${property.name} • ` : ""}
+                          {property?.foodOption && property.foodOption !== "NONE"
+                            ? `Includes ${property.foodOption.toLowerCase().replace(/_/g, " ")}`
+                            : "Standard room tariff"}
+                        </div>
                       </div>
 
                       <div className="flex flex-col sm:items-end gap-1.5">
                         <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
                           <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                          <span>Deposit ₹15,000 deposited</span>
+                          <span>
+                            Security Deposit ₹{activeSecurityDeposit.toLocaleString("en-IN")}
+                            {depositPaid ? " (Settled)" : ""}
+                          </span>
                         </div>
                         <span className="text-[11px] text-slate-400">Due on 5th of every month</span>
                       </div>
@@ -1288,17 +1403,26 @@ export default function TenantDashboard() {
                     {unpaidRent ? (
                       <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
-                          <div className="text-xs font-bold text-amber-900">November Rent Due: ₹{unpaidRent.amount || 8500}</div>
+                          <div className="text-xs font-bold text-amber-900">
+                            {new Date(unpaidRent.billingMonth).toLocaleString("en-IN", {
+                              month: "long",
+                              year: "numeric",
+                              timeZone: "UTC",
+                            })}{" "}
+                            Rent Due: ₹{Number(unpaidRent.totalPayable ?? unpaidRent.amount ?? 0).toLocaleString("en-IN")}
+                          </div>
                           <div className="text-[11px] text-amber-700 mt-0.5">Pay via UPI (GPay/PhonePe), Debit/Credit Card, or Net Banking</div>
                         </div>
                         <UpiCheckoutButton
-                          amount={unpaidRent.amount || 8500}
+                          amount={Number(unpaidRent.totalPayable ?? unpaidRent.amount ?? activeMonthlyRent)}
                           paymentType="MONTHLY_RENT"
-                          invoiceId={unpaidRent.invoices?.[0]?.id}
+                          rentScheduleId={unpaidRent.id}
+                          invoiceId={unpaidRent.invoices?.find((inv: any) => !inv.isPaid)?.id}
                           userEmail={currentUser?.email}
                           userName={currentUser?.name}
+                          userPhone={currentUser?.phone}
                           onSuccess={() => {
-                            triggerToast("Rent paid successfully! E-receipt sent to WhatsApp.");
+                            triggerToast("Rent paid successfully! Receipt generated.");
                             loadDashboardData();
                           }}
                         />
@@ -1307,14 +1431,16 @@ export default function TenantDashboard() {
                       <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-xs">
                         <span className="text-emerald-800 font-bold flex items-center gap-1.5">
                           <Check className="w-4 h-4 text-emerald-600" />
-                          This Month's Rent is Paid (Receipt sent to WhatsApp)
+                          No Outstanding Rent Dues Right Now
                         </span>
-                        <button
-                          onClick={() => setShowReceiptModal("November")}
-                          className="px-3 py-1.5 bg-white border border-emerald-300 text-emerald-800 rounded-lg text-xs font-bold shadow-xs hover:bg-emerald-100 transition-colors cursor-pointer"
-                        >
-                          View Receipt
-                        </button>
+                        {paidRentSchedules[0] && (
+                          <button
+                            onClick={() => setShowReceiptModal(paidRentSchedules[0])}
+                            className="px-3 py-1.5 bg-white border border-emerald-300 text-emerald-800 rounded-lg text-xs font-bold shadow-xs hover:bg-emerald-100 transition-colors cursor-pointer"
+                          >
+                            View Latest Receipt
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -1373,17 +1499,39 @@ export default function TenantDashboard() {
                             </div>
                           </div>
 
-                          {/* Quick Amount Pills */}
+                          {/* Quick Amount Pills tied to real server-verified records */}
                           <div className="flex flex-wrap gap-2 pt-1">
                             <span className="text-[11px] font-bold text-slate-500 self-center mr-1">
-                              Quick amounts:
+                              Select due item:
                             </span>
                             {[
-                              { label: "₹2,000 Advance", val: 2000, type: "BOOKING_ADVANCE" as const },
-                              { label: "₹5,000 Part", val: 5000, type: "MONTHLY_RENT" as const },
-                              { label: "₹7,500 Base", val: 7500, type: "MONTHLY_RENT" as const },
-                              { label: "₹8,500 Full", val: 8500, type: "MONTHLY_RENT" as const },
-                              { label: "₹15,000 Deposit", val: 15000, type: "SECURITY_DEPOSIT" as const },
+                              ...(pendingAdvanceBooking
+                                ? [
+                                    {
+                                      label: `₹${Number(pendingAdvanceBooking.bookingAmount || 2000).toLocaleString("en-IN")} Advance`,
+                                      val: Number(pendingAdvanceBooking.bookingAmount || 2000),
+                                      type: "BOOKING_ADVANCE" as const,
+                                    },
+                                  ]
+                                : []),
+                              ...(unpaidRent
+                                ? [
+                                    {
+                                      label: `₹${Number(unpaidRent.totalPayable ?? unpaidRent.amount).toLocaleString("en-IN")} Due Rent`,
+                                      val: Number(unpaidRent.totalPayable ?? unpaidRent.amount),
+                                      type: "MONTHLY_RENT" as const,
+                                    },
+                                  ]
+                                : []),
+                              ...(activeSecurityDeposit > 0 && !depositPaid && (activeBookingForPayment || currentStay)
+                                ? [
+                                    {
+                                      label: `₹${activeSecurityDeposit.toLocaleString("en-IN")} Deposit`,
+                                      val: activeSecurityDeposit,
+                                      type: "SECURITY_DEPOSIT" as const,
+                                    },
+                                  ]
+                                : []),
                             ].map((pill) => (
                               <button
                                 key={pill.label}
@@ -1404,19 +1552,35 @@ export default function TenantDashboard() {
                           </div>
 
                           <div className="pt-2">
-                            <UpiCheckoutButton
-                              amount={customPayAmount}
-                              paymentType={customPayType}
-                              userEmail={currentUser?.email}
-                              userName={currentUser?.name}
-                              userPhone={currentUser?.phone}
-                              buttonText={`Pay ₹${customPayAmount.toLocaleString("en-IN")} via UPI`}
-                              onSuccess={() => {
-                                triggerToast("Payment completed and verified via UPI Gateway! Receipt generated.");
-                                loadDashboardData();
-                                setShowCustomPay(false);
-                              }}
-                            />
+                            {(customPayType === "MONTHLY_RENT" && unpaidRent) ||
+                            (customPayType === "BOOKING_ADVANCE" && pendingAdvanceBooking) ||
+                            (customPayType === "SECURITY_DEPOSIT" && activeSecurityDeposit > 0 && (activeBookingForPayment || currentStay)) ? (
+                              <UpiCheckoutButton
+                                amount={customPayAmount}
+                                paymentType={customPayType}
+                                bookingId={
+                                  customPayType === "BOOKING_ADVANCE"
+                                    ? pendingAdvanceBooking?.id
+                                    : customPayType === "SECURITY_DEPOSIT"
+                                    ? activeBookingForPayment?.id
+                                    : undefined
+                                }
+                                rentScheduleId={customPayType === "MONTHLY_RENT" ? unpaidRent?.id : undefined}
+                                userEmail={currentUser?.email}
+                                userName={currentUser?.name}
+                                userPhone={currentUser?.phone}
+                                buttonText={`Pay ₹${customPayAmount.toLocaleString("en-IN")} via UPI`}
+                                onSuccess={() => {
+                                  triggerToast("Payment completed and verified via UPI Gateway! Receipt generated.");
+                                  loadDashboardData();
+                                  setShowCustomPay(false);
+                                }}
+                              />
+                            ) : (
+                              <div className="p-3 rounded-lg bg-slate-100 text-slate-600 text-xs">
+                                Select a pending advance, rent due, or security deposit above to generate a verified UPI payment order.
+                              </div>
+                            )}
                           </div>
                         </div>
                       )}
@@ -1430,31 +1594,56 @@ export default function TenantDashboard() {
                       <span className="text-xs text-slate-400">All payments are GST compliant</span>
                     </div>
                     <div className="divide-y divide-slate-100 text-xs">
-                      {[
-                        { month: "November 2026", amount: 8500, date: "02 Nov 2026", status: "PAID" },
-                        { month: "October 2026", amount: 8500, date: "01 Oct 2026", status: "PAID" },
-                        { month: "September 2026", amount: 8500, date: "01 Sep 2026", status: "PAID" },
-                      ].map((rs, idx) => (
-                        <div key={idx} className="p-4 flex items-center justify-between">
-                          <div>
-                            <div className="font-bold text-slate-900">{rs.month}</div>
-                            <div className="text-[11px] text-slate-500">Paid on {rs.date} • Base rent + Food charge</div>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <span className="font-bold text-slate-900">₹{rs.amount.toLocaleString("en-IN")}</span>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700">
-                              {rs.status}
-                            </span>
-                            <button
-                              onClick={() => setShowReceiptModal(rs.month)}
-                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg border border-blue-200 cursor-pointer"
-                              title="Download & Share Receipt"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                      {(profile?.rentSchedules || []).length === 0 ? (
+                        <div className="p-6 text-center text-slate-400">
+                          No rent billing schedules generated yet.
                         </div>
-                      ))}
+                      ) : (
+                        (profile?.rentSchedules || []).map((rs: any) => {
+                          const monthLabel = new Date(rs.billingMonth).toLocaleString("en-IN", {
+                            month: "long",
+                            year: "numeric",
+                            timeZone: "UTC",
+                          });
+                          const amt = Number(rs.totalPayable ?? rs.amount ?? 0);
+                          return (
+                            <div key={rs.id} className="p-4 flex items-center justify-between">
+                              <div>
+                                <div className="font-bold text-slate-900">{monthLabel}</div>
+                                <div className="text-[11px] text-slate-500">
+                                  {rs.status === "PAID" && rs.paidAt
+                                    ? `Paid on ${new Date(rs.paidAt).toLocaleDateString()}`
+                                    : `Due on ${new Date(rs.dueDate).toLocaleDateString()}`}
+                                  {rs.lateFee > 0 ? ` • Late fee ₹${rs.lateFee}` : ""}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <span className="font-bold text-slate-900">₹{amt.toLocaleString("en-IN")}</span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    rs.status === "PAID"
+                                      ? "bg-emerald-50 text-emerald-700"
+                                      : rs.status === "WAIVED"
+                                      ? "bg-slate-100 text-slate-600"
+                                      : "bg-amber-50 text-amber-700"
+                                  }`}
+                                >
+                                  {rs.status}
+                                </span>
+                                {rs.status === "PAID" && (
+                                  <button
+                                    onClick={() => setShowReceiptModal(rs)}
+                                    className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg border border-blue-200 cursor-pointer"
+                                    title="View & Share Receipt"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1466,114 +1655,98 @@ export default function TenantDashboard() {
                   <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
                       <div>
-                        <h3 className="text-base font-bold text-slate-900">Room 203 Electricity Sub-Meter</h3>
-                        <p className="text-xs text-slate-500">October reading captured on 31 Oct by property manager</p>
+                        <h3 className="text-base font-bold text-slate-900">
+                          {room?.roomNumber ? `Room ${room.roomNumber} Electricity Sub-Meter` : "Electricity & Sub-Meter Split"}
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          {property?.name ? `${property.name} • Shared utility readings added directly to monthly dues` : "Assign an active room to track sub-meter readings"}
+                        </p>
                       </div>
                       <span className="self-start sm:self-auto px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold">
-                        Commercial Rate: ₹9 / Unit
+                        {property?.electricityCharges || "As per sub-meter"}
                       </span>
                     </div>
 
-                    {/* 3 Reading Boxes */}
-                    <div className="grid grid-cols-3 gap-3">
-                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">PREVIOUS</div>
-                        <div className="text-xl font-black text-slate-800 mt-1">4,186</div>
+                    {electricityNotifications.length > 0 ? (
+                      <div className="space-y-3">
+                        {electricityNotifications.map((n: any) => (
+                          <div key={n.id} className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-slate-900">{n.title}</span>
+                              <span className="text-[10px] text-slate-400">
+                                {new Date(n.createdAt).toLocaleDateString()}
+                              </span>
+                            </div>
+                            <p className="text-slate-600">{n.message}</p>
+                          </div>
+                        ))}
                       </div>
-                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">CURRENT</div>
-                        <div className="text-xl font-black text-blue-600 mt-1">4,400</div>
+                    ) : (
+                      <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                        No sub-meter electricity splits have been billed for your current cycle yet.
                       </div>
-                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">UNITS CONSUMED</div>
-                        <div className="text-xl font-black text-emerald-600 mt-1">214</div>
-                      </div>
-                    </div>
+                    )}
 
-                    {/* Calculation breakdown */}
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                      <div className="flex justify-between text-slate-600">
-                        <span>Units consumed × Rate (214 × ₹9)</span>
-                        <span className="font-bold text-slate-900">Room Total: ₹1,926</span>
+                    {unpaidRent && (
+                      <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="text-xs text-slate-600">
+                          Total Current Payable (Rent + Utilities):{" "}
+                          <strong className="text-slate-900">
+                            ₹{Number(unpaidRent.totalPayable ?? unpaidRent.amount ?? 0).toLocaleString("en-IN")}
+                          </strong>
+                        </div>
+                        <div className="sm:w-56">
+                          <UpiCheckoutButton
+                            amount={Number(unpaidRent.totalPayable ?? unpaidRent.amount ?? 0)}
+                            paymentType="MONTHLY_RENT"
+                            rentScheduleId={unpaidRent.id}
+                            invoiceId={unpaidRent.invoices?.find((inv: any) => !inv.isPaid)?.id}
+                            userEmail={currentUser?.email}
+                            userName={currentUser?.name}
+                            userPhone={currentUser?.phone}
+                            buttonText="Pay Combined Monthly Bill"
+                            onSuccess={() => {
+                              triggerToast("Monthly rent & utility bill paid successfully!");
+                              loadDashboardData();
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="flex justify-between text-slate-600">
-                        <span>Room occupants</span>
-                        <span className="font-bold text-slate-900">2 roommates</span>
-                      </div>
-                      <div className="pt-2 border-t border-slate-200 flex justify-between items-baseline">
-                        <span className="font-bold text-slate-900 text-sm">Your Individual Share</span>
-                        <span className="text-2xl font-black text-blue-600">₹963</span>
-                      </div>
-                    </div>
-
-                    {/* Photo & Pay Actions */}
-                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-                      <button
-                        onClick={() => setShowMeterPhotoModal(true)}
-                        className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Camera className="w-4 h-4 text-blue-600" />
-                        <span>View Meter Photo</span>
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setElectricityPaid(true);
-                          triggerToast("₹963 Electricity bill paid successfully! Receipt generated.");
-                        }}
-                        disabled={electricityPaid}
-                        className={`w-full sm:w-auto px-6 py-2.5 rounded-xl font-bold text-xs shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                          electricityPaid
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-300"
-                            : "bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20"
-                        }`}
-                      >
-                        <CreditCard className="w-4 h-4" />
-                        <span>{electricityPaid ? "₹963 Paid" : "Pay ₹963 (With Rent or Direct)"}</span>
-                      </button>
-                    </div>
+                    )}
                   </div>
                 </div>
               )}
 
               {/* TAB: MESS & FOOD MENU */}
-              {activeTab === "mess" && (
+              {activeTab === "mess" && (() => {
+                let parsedMenu: any = {};
+                try {
+                  parsedMenu = property?.menuItems
+                    ? typeof property.menuItems === "string"
+                      ? JSON.parse(property.menuItems)
+                      : property.menuItems
+                    : {};
+                } catch {
+                  parsedMenu = {};
+                }
+                const foodLabel =
+                  property?.foodOption && property.foodOption !== "NONE"
+                    ? `${property.foodOption.toLowerCase().replace(/_/g, " ")} Included`
+                    : "Self-Cooking / No Mess Plan";
+
+                return (
                 <div className="space-y-6">
                   <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
                       <div>
-                        <h3 className="text-base font-bold text-slate-900">Weekly Mess Timetable</h3>
-                        <p className="text-xs text-slate-500">Fresh hygienic meals prepared daily by verified PG cooks</p>
+                        <h3 className="text-base font-bold text-slate-900">Mess Timetable & Dining Plan</h3>
+                        <p className="text-xs text-slate-500">
+                          {property?.name ? `Dining schedule for ${property.name}` : "Dining plan synced with your active PG stay"}
+                        </p>
                       </div>
-                      <span className="self-start sm:self-auto px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold">
-                        3 Meals Daily Included
+                      <span className="self-start sm:self-auto px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold capitalize">
+                        {foodLabel}
                       </span>
-                    </div>
-
-                    {/* Days selector */}
-                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                      {[
-                        { day: "Mon", date: 9 },
-                        { day: "Tue", date: 10 },
-                        { day: "Wed", date: 11 },
-                        { day: "Thu", date: 12 },
-                        { day: "Fri", date: 13 },
-                        { day: "Sat", date: 14 },
-                        { day: "Sun", date: 15 },
-                      ].map((item) => (
-                        <button
-                          key={item.date}
-                          onClick={() => setSelectedMenuDay(item.date)}
-                          className={`flex-1 min-w-[50px] py-2 px-2 rounded-xl text-center border transition-all cursor-pointer ${
-                            selectedMenuDay === item.date
-                              ? "bg-blue-600 border-blue-600 text-white font-bold shadow-sm"
-                              : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
-                          }`}
-                        >
-                          <div className="text-xs font-black">{item.date}</div>
-                          <div className="text-[10px] opacity-80">{item.day}</div>
-                        </button>
-                      ))}
                     </div>
 
                     {/* Meal cards */}
@@ -1586,7 +1759,13 @@ export default function TenantDashboard() {
                           </span>
                           <span className="text-[11px] text-amber-700 font-normal">7:30–9:30 AM</span>
                         </div>
-                        <p className="text-xs text-slate-700 font-medium">Spiced flattened rice flakes, hot tea, boiled eggs, butter toast, fruit</p>
+                        <p className="text-xs text-slate-700 font-medium">
+                          {Array.isArray(parsedMenu?.breakfast) && parsedMenu.breakfast.length > 0
+                            ? parsedMenu.breakfast.join(", ")
+                            : property?.foodOption === "NONE"
+                            ? "Not included in your room plan"
+                            : "Menu posted at dining hall"}
+                        </p>
                       </div>
 
                       {/* Lunch */}
@@ -1597,7 +1776,13 @@ export default function TenantDashboard() {
                           </span>
                           <span className="text-[11px] text-emerald-700 font-normal">12:30–2:30 PM</span>
                         </div>
-                        <p className="text-xs text-slate-700 font-medium">Red kidney bean curry, steamed rice, flatbreads, green salad, spiced yogurt, pickle</p>
+                        <p className="text-xs text-slate-700 font-medium">
+                          {Array.isArray(parsedMenu?.lunch) && parsedMenu.lunch.length > 0
+                            ? parsedMenu.lunch.join(", ")
+                            : property?.foodOption === "NONE"
+                            ? "Not included in your room plan"
+                            : "Menu posted at dining hall"}
+                        </p>
                       </div>
 
                       {/* Dinner */}
@@ -1608,7 +1793,13 @@ export default function TenantDashboard() {
                           </span>
                           <span className="text-[11px] text-indigo-700 font-normal">8:00–10:00 PM</span>
                         </div>
-                        <p className="text-xs text-slate-700 font-medium">Cottage cheese butter curry, yellow lentil soup, cumin rice, flatbreads, dessert</p>
+                        <p className="text-xs text-slate-700 font-medium">
+                          {Array.isArray(parsedMenu?.dinner) && parsedMenu.dinner.length > 0
+                            ? parsedMenu.dinner.join(", ")
+                            : property?.foodOption === "NONE"
+                            ? "Not included in your room plan"
+                            : "Menu posted at dining hall"}
+                        </p>
                       </div>
                     </div>
 
@@ -1653,28 +1844,42 @@ export default function TenantDashboard() {
                     </div>
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* TAB 5: NOTIFICATIONS */}
               {activeTab === "notifications" && (
                 <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900">Property Announcements & Alerts</h3>
-                  {announcements.length === 0 ? (
+                  <h3 className="text-sm font-bold text-slate-900">Notifications &amp; Announcements</h3>
+                  {notifications.length === 0 && announcements.length === 0 ? (
                     <div className="p-8 text-center text-xs text-slate-400 bg-white rounded-2xl border border-slate-200">
                       No notifications yet.
                     </div>
                   ) : (
-                    announcements.map((a) => (
-                      <div key={a.id} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1">
-                        <div className="flex items-center justify-between">
-                          <h4 className="font-bold text-sm text-slate-900">{a.title}</h4>
-                          <span className="text-[10px] text-slate-400">
-                            {new Date(a.createdAt).toLocaleDateString()}
-                          </span>
+                    <>
+                      {notifications.map((n: any) => (
+                        <div key={n.id} className="bg-blue-50/40 p-5 rounded-2xl border border-blue-200/70 shadow-sm space-y-1">
+                          <div className="flex items-center justify-between">
+                            <h4 className="font-bold text-sm text-slate-900">{n.title}</h4>
+                            <span className="text-[10px] text-slate-400">
+                              {new Date(n.createdAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600">{n.message}</p>
                         </div>
-                        <p className="text-xs text-slate-600">{a.content}</p>
-                      </div>
-                    ))
+                      ))}
+                      {announcements.map((a) => (
+                        <div key={a.id} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1">
+                          <div className="flex items-center justify-between">
+                            <h4 className="font-bold text-sm text-slate-900">{a.title}</h4>
+                            <span className="text-[10px] text-slate-400">
+                              {new Date(a.createdAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600">{a.content}</p>
+                        </div>
+                      ))}
+                    </>
                   )}
                 </div>
               )}
@@ -1921,35 +2126,37 @@ export default function TenantDashboard() {
         </div>
       </main>
 
-      {/* MODAL: METER PHOTO PREVIEW */}
-      {showMeterPhotoModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h4 className="font-extrabold text-sm text-slate-900">Room 203 Electric Meter</h4>
-              <button onClick={() => setShowMeterPhotoModal(false)} className="text-slate-400 hover:text-slate-600 text-sm">×</button>
-            </div>
-            <div className="p-4 bg-slate-900 rounded-2xl text-center space-y-2">
-              <div className="h-32 bg-slate-950 rounded-xl flex flex-col items-center justify-center border border-slate-800">
-                <div className="bg-emerald-950/80 px-4 py-2 rounded border border-emerald-500/40 font-mono text-2xl font-black text-emerald-400 tracking-widest">
-                  004400 kWh
-                </div>
-                <span className="text-[10px] text-slate-400 mt-1">Verified Reading: 31 Oct, 6:30 PM</span>
-              </div>
-              <p className="text-xs text-slate-300">Previous: 4,186 • Current: 4,400 (Net 214 Units consumed)</p>
-            </div>
-            <button
-              onClick={() => setShowMeterPhotoModal(false)}
-              className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* MODAL: OFFICIAL E-RECEIPT & WHATSAPP SHARE */}
-      {showReceiptModal && (
+      {showReceiptModal && (() => {
+        const receiptMonth =
+          typeof showReceiptModal === "string"
+            ? showReceiptModal
+            : new Date(showReceiptModal.billingMonth).toLocaleString("en-IN", {
+                month: "long",
+                year: "numeric",
+                timeZone: "UTC",
+              });
+        const receiptTotal = Number(
+          typeof showReceiptModal === "object"
+            ? showReceiptModal.totalPayable ?? showReceiptModal.amount ?? activeMonthlyRent
+            : activeMonthlyRent
+        );
+        const receiptBase = Number(
+          typeof showReceiptModal === "object"
+            ? showReceiptModal.amount ?? receiptTotal
+            : activeMonthlyRent
+        );
+        const receiptLateFee = Number(
+          typeof showReceiptModal === "object" ? showReceiptModal.lateFee ?? 0 : 0
+        );
+        const receiptRoomLabel = currentStay?.room
+          ? `Room ${currentStay.room.roomNumber} · Bed ${currentStay.bedNumber}`
+          : "Active Allocation";
+        const receiptPropertyName = property?.name || "StaySphere Residence";
+        const receiptCity = property?.address?.city || "Verified PG Stay";
+        const receiptResidentName = currentUser?.name || "Resident";
+
+        return (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
@@ -1961,36 +2168,38 @@ export default function TenantDashboard() {
 
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3 font-mono text-xs">
               <div className="text-center pb-2 border-b border-slate-200">
-                <div className="font-black text-sm text-slate-900">STAYSPHERE RESIDENCY</div>
-                <div className="text-[10px] text-slate-500">Bhubaneswar • GST: 21XXXXXX121</div>
+                <div className="font-black text-sm text-slate-900 uppercase">{receiptPropertyName}</div>
+                <div className="text-[10px] text-slate-500">{receiptCity} • StaySphere Verified Receipt</div>
               </div>
 
               <div className="space-y-1.5 text-[11px] text-slate-700">
                 <div className="flex justify-between">
                   <span>Billing Month:</span>
-                  <span className="font-bold">{showReceiptModal}</span>
+                  <span className="font-bold">{receiptMonth}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Resident:</span>
-                  <span className="font-bold">{currentUser?.name || "Rohit Sharma"}</span>
+                  <span className="font-bold">{receiptResidentName}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Room / Bed:</span>
-                  <span className="font-bold">Room 203 · Bed B</span>
+                  <span className="font-bold">{receiptRoomLabel}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Base Rent:</span>
-                  <span>₹7,500</span>
+                  <span>Rent &amp; Utilities:</span>
+                  <span>₹{receiptBase.toLocaleString("en-IN")}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Mess & Food:</span>
-                  <span>₹1,000</span>
-                </div>
+                {receiptLateFee > 0 && (
+                  <div className="flex justify-between">
+                    <span>Late Fee:</span>
+                    <span>₹{receiptLateFee.toLocaleString("en-IN")}</span>
+                  </div>
+                )}
                 <div className="pt-2 border-t border-slate-200 flex justify-between font-bold text-sm text-slate-900">
                   <span>Total Amount Paid:</span>
-                  <span className="text-emerald-700">₹8,500</span>
+                  <span className="text-emerald-700">₹{receiptTotal.toLocaleString("en-IN")}</span>
                 </div>
-                <div className="text-[10px] text-slate-500 pt-1">Payment Method: Online Verified</div>
+                <div className="text-[10px] text-slate-500 pt-1">Payment Status: Paid &amp; Verified</div>
               </div>
             </div>
 
@@ -1998,7 +2207,7 @@ export default function TenantDashboard() {
               <button
                 onClick={() => {
                   const text = encodeURIComponent(
-                    `*StaySphere PG Rent Receipt - ${showReceiptModal}*\nTenant: ${currentUser?.name || "Rohit Sharma"}\nRoom: 203-B\nAmount Paid: ₹8,500\nStatus: Paid & Verified`
+                    `*StaySphere PG Rent Receipt - ${receiptMonth}*\nProperty: ${receiptPropertyName}\nResident: ${receiptResidentName}\nRoom: ${receiptRoomLabel}\nAmount Paid: ₹${receiptTotal.toLocaleString("en-IN")}\nStatus: Paid & Verified`
                   );
                   window.open(`https://api.whatsapp.com/send?text=${text}`, "_blank");
                   triggerToast("Receipt opened in WhatsApp!");
@@ -2011,7 +2220,7 @@ export default function TenantDashboard() {
               </button>
               <button
                 onClick={() => {
-                  triggerToast("PDF Receipt downloaded!");
+                  if (typeof window !== "undefined") window.print();
                   setShowReceiptModal(null);
                 }}
                 className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
@@ -2021,7 +2230,8 @@ export default function TenantDashboard() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* TOAST NOTIFICATION */}
       {toastMessage && (
@@ -2074,21 +2284,19 @@ export default function TenantDashboard() {
                 />
               </div>
 
-              {/* Attach Photo Blueprint Feature */}
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+              {/* Attach Photo URL */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
                 <div className="flex items-center gap-2">
                   <Camera className="w-4 h-4 text-slate-600" />
-                  <span className="font-semibold text-slate-700">Attach Photo</span>
+                  <span className="font-semibold text-slate-700">Photo Attachment (Optional)</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setTicketPhoto(ticketPhoto ? null : "/images/meter.jpg")}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                    ticketPhoto ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"
-                  }`}
-                >
-                  {ticketPhoto ? " Photo Attached" : "+ Add Photo"}
-                </button>
+                <DocumentUploader
+                  label="Upload Maintenance Photo"
+                  helperText="JPG, PNG, or WebP up to 15MB"
+                  value={ticketPhoto || ""}
+                  onChange={(url) => setTicketPhoto(url || null)}
+                  purpose="TICKET"
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -2182,7 +2390,7 @@ export default function TenantDashboard() {
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-mono"
                 />
                 <span className="text-[10px] text-slate-400 mt-0.5 block">
-                  Deposit ₹{Number(property?.securityDeposit || 15000).toLocaleString("en-IN")} will be settled here after room inspection verification.
+                  Deposit ₹{activeSecurityDeposit.toLocaleString("en-IN")} will be settled here after room inspection verification.
                 </span>
               </div>
 

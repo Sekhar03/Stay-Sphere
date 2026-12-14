@@ -1,25 +1,18 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import { verifyCronOrAdminAuth } from "@/lib/auth/rbac";
+import { executeMediaCleanup } from "@/lib/media/cleanup";
 
 export async function GET(req: NextRequest) {
   const authError = await verifyCronOrAdminAuth(req);
   if (authError) return authError;
 
   try {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/api/media/cleanup`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-cron-secret": process.env.CRON_SECRET ?? "",
-      },
-    });
-
-    const data = await res.json();
+    const data = await executeMediaCleanup();
 
     return NextResponse.json({
       success: true,
-      timestamp: new Date().toISOString(),
+      timestamp: data.timestamp,
       cleanup: data,
     });
   } catch (error: any) {

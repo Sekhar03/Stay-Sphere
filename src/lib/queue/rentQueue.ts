@@ -219,7 +219,7 @@ export async function executeRentReminderBatch() {
       continue;
     }
 
-    const payUrl = `${appUrl}/tenant/rent?scheduleId=${schedule.id}`;
+    const payUrl = `${appUrl}/dashboard?tab=rent&scheduleId=${schedule.id}`;
     const html = getRentReminderTemplate({
       tenantName: tenant.name,
       propertyName: property.name,

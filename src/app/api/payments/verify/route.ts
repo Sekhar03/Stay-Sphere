@@ -132,6 +132,20 @@ export async function POST(req: NextRequest) {
       ...(settledResult.invoice ? { invoice: settledResult.invoice } : {}),
     };
 
+    if (settledResult.refundRequired) {
+      return NextResponse.json(
+        {
+          success: false,
+          status: "refund_required",
+          refundRequired: true,
+          error:
+            "Payment was captured, but your bed hold had expired or the bed is no longer available. Our team has flagged this transaction for immediate refund/reallocation.",
+          result,
+        },
+        { status: 409 }
+      );
+    }
+
     // Send confirmation email asynchronously
     if (settledResult.settled && settledResult.payment && settledResult.booking) {
       const b = settledResult.booking;

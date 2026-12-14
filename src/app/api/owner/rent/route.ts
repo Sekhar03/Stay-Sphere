@@ -5,6 +5,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role, RentScheduleStatus, PaymentStatus, PaymentMethod, PaymentType } from "@/lib/constants";
 import { generateSecureReference } from "@/lib/billing/split";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function GET(req: NextRequest) {
   try {
@@ -55,8 +56,8 @@ export async function GET(req: NextRequest) {
       const bDate = new Date(rs.billingMonth);
       return {
         ...rs,
-        month: bDate.getMonth() + 1,
-        year: bDate.getFullYear(),
+        month: bDate.getUTCMonth() + 1,
+        year: bDate.getUTCFullYear(),
         tenant: rs.tenantProfile,
       };
     });
@@ -111,9 +112,16 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    if (schedule.status === RentScheduleStatus.PAID || schedule.status === RentScheduleStatus.WAIVED) {
+      return NextResponse.json(
+        { error: "This rent schedule has already been marked as settled." },
+        { status: 400 }
+      );
+    }
+
     const bDate = new Date(schedule.billingMonth);
-    const month = bDate.getMonth() + 1;
-    const year = bDate.getFullYear();
+    const month = bDate.getUTCMonth() + 1;
+    const year = bDate.getUTCFullYear();
 
     const result = await prisma.$transaction(async (tx) => {
       // 1. Mark schedule as PAID
@@ -125,18 +133,31 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      // 2. Create invoice if not exists
-      const invoiceNumber = generateSecureReference(`INV-${year}${String(month).padStart(2, "0")}`, 4);
-      const invoice = await tx.invoice.create({
-        data: {
-          invoiceNumber,
-          tenantProfileId: schedule.tenantProfileId,
-          rentScheduleId: schedule.id,
-          amount: parsedAmount,
-          totalAmount: parsedAmount,
-          isPaid: true,
-        },
+      // 2. Reuse existing unpaid invoice on this schedule or create one
+      const existingOpenInvoice = await tx.invoice.findFirst({
+        where: { rentScheduleId: schedule.id, isPaid: false },
+        orderBy: { createdAt: "desc" },
       });
+
+      const invoice = existingOpenInvoice
+        ? await tx.invoice.update({
+            where: { id: existingOpenInvoice.id },
+            data: {
+              amount: parsedAmount,
+              totalAmount: parsedAmount,
+              isPaid: true,
+            },
+          })
+        : await tx.invoice.create({
+            data: {
+              invoiceNumber: generateSecureReference(`INV-${year}${String(month).padStart(2, "0")}`, 4),
+              tenantProfileId: schedule.tenantProfileId,
+              rentScheduleId: schedule.id,
+              amount: parsedAmount,
+              totalAmount: parsedAmount,
+              isPaid: true,
+            },
+          });
 
       // 3. Create payment record
       const receiptNumber = referenceNumber || `REC-${Date.now()}`;
@@ -164,6 +185,11 @@ export async function POST(req: NextRequest) {
 
       return { updatedSchedule, payment, invoice };
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
 
     return NextResponse.json({
       message: "Payment recorded successfully",

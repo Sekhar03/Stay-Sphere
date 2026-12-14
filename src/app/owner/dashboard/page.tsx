@@ -172,7 +172,7 @@ export default function OwnerDashboardPage() {
       const [overviewRes, propsRes, visitsRes, bookingsRes, rentRes, ticketsRes, annRes, staffRes, bedsRes, tenantsRes, noticesRes] =
         await Promise.all([
           fetch("/api/owner/overview"),
-          fetch("/api/properties"),
+          fetch("/api/properties?scope=mine"),
           fetch("/api/properties/visits"),
           fetch("/api/bookings"),
           fetch("/api/owner/rent"),
@@ -185,7 +185,7 @@ export default function OwnerDashboardPage() {
         ]);
 
       if (overviewRes.status === 401 || overviewRes.status === 403) {
-        router.push("/portal/owner?redirect=/owner/dashboard");
+        router.push("/owner?redirect=/owner/dashboard");
         return;
       }
 
@@ -387,11 +387,13 @@ export default function OwnerDashboardPage() {
   };
 
   const handleOwnerOnboardTenant = async () => {
-    if (!selectedOnboardBed && !liveBeds.find((b) => b.status === "vacant")) {
+    const vacantBed = selectedOnboardBed || liveBeds.find((b) => b.status === "vacant");
+    if (!vacantBed) {
       toast.error("No vacant bed available for onboarding");
       return;
     }
-    const targetBedCode = selectedOnboardBed?.bedNumber || selectedOnboardBed?.code || liveBeds.find((b) => b.status === "vacant")?.bedNumber || "104-A";
+    const targetBedId = vacantBed.id || vacantBed.bedNumber || vacantBed.code;
+    const targetBedLabel = vacantBed.bedNumber || vacantBed.code || targetBedId;
     setOnboardSubmitting(true);
     try {
       const res = await fetch("/api/owner/tenants", {
@@ -400,7 +402,7 @@ export default function OwnerDashboardPage() {
         body: JSON.stringify({
           name: onboardForm.name,
           phone: onboardForm.phone,
-          bedId: targetBedCode,
+          bedId: targetBedId,
           monthlyRent: onboardForm.rent,
           securityDeposit: onboardForm.deposit,
           idProofType: "Aadhaar Card",
@@ -412,7 +414,7 @@ export default function OwnerDashboardPage() {
       if (res.ok) {
         setShowOnboardModal(false);
         setSelectedOnboardBed(null);
-        toast.success(`Tenant ${onboardForm.name} onboarded! Bed ${targetBedCode} is now OCCUPIED`);
+        toast.success(`Tenant ${onboardForm.name} onboarded! Bed ${targetBedLabel} is now OCCUPIED`);
         loadAllOwnerData();
       } else {
         const err = await res.json();
@@ -430,7 +432,7 @@ export default function OwnerDashboardPage() {
     if (!selectedBedInfo) return;
     setOwnerCheckoutSubmitting(true);
     try {
-      const originalDeposit = selectedBedInfo.securityDeposit || 15000;
+      const originalDeposit = Number(selectedBedInfo.securityDeposit ?? 0);
       const refund = Math.max(0, originalDeposit - ownerCheckoutDeductions);
       const res = await fetch("/api/owner/tenants/checkout", {
         method: "POST",
@@ -528,9 +530,39 @@ export default function OwnerDashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bookingId, status }),
       });
-      if (res.ok) loadAllOwnerData();
+      if (res.ok) {
+        toast.success(`Booking marked ${status.toLowerCase()}.`);
+        loadAllOwnerData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.error || "Failed to update booking");
+      }
     } catch (err) {
       console.error(err);
+      toast.error("Network error updating booking");
+    }
+  };
+
+  const handleVisitStatusAction = async (
+    visitId: string,
+    status: "COMPLETED" | "CANCELLED" | "NO_SHOW"
+  ) => {
+    try {
+      const res = await fetch("/api/properties/visits", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visitId, status }),
+      });
+      if (res.ok) {
+        toast.success(`Site visit marked ${status.toLowerCase()}.`);
+        loadAllOwnerData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.error || "Failed to update visit");
+      }
+    } catch (err) {
+      console.error(err);
+      toast.error("Network error updating visit");
     }
   };
 
@@ -610,7 +642,7 @@ export default function OwnerDashboardPage() {
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/portal/owner");
+    router.push("/owner");
     router.refresh();
   };
 
@@ -1188,17 +1220,44 @@ export default function OwnerDashboardPage() {
                               )}
                             </div>
 
-                            <span
-                              className={`px-2.5 py-1 rounded-full text-[10px] font-bold self-start sm:self-center ${
-                                v.status === "COMPLETED"
-                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                  : v.status === "CANCELLED"
-                                  ? "bg-rose-50 text-rose-700 border border-rose-200"
-                                  : "bg-blue-50 text-blue-700 border border-blue-200"
-                              }`}
-                            >
-                              {v.status}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                                  v.status === "COMPLETED"
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                    : v.status === "CANCELLED" || v.status === "NO_SHOW"
+                                    ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                    : "bg-blue-50 text-blue-700 border border-blue-200"
+                                }`}
+                              >
+                                {v.status}
+                              </span>
+                              {v.status === "SCHEDULED" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleVisitStatusAction(v.id, "COMPLETED")}
+                                    className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Mark Visited
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleVisitStatusAction(v.id, "NO_SHOW")}
+                                    className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    No-Show
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleVisitStatusAction(v.id, "CANCELLED")}
+                                    className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -2020,7 +2079,7 @@ export default function OwnerDashboardPage() {
                             >
                               {rs.status}
                             </span>
-                            {rs.status !== "PAID" && (
+                            {rs.status !== "PAID" && rs.status !== "WAIVED" && (
                               <button
                                 onClick={() => {
                                   setSelectedRentSchedule(rs);
@@ -3055,7 +3114,7 @@ export default function OwnerDashboardPage() {
             <div className="space-y-3 text-xs">
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
                 <div className="font-bold text-slate-900">{selectedBedInfo.tenant || selectedBedInfo.tenantName || "Resident"}</div>
-                <div className="text-[11px] text-slate-500">Security Deposit Collected: ₹{selectedBedInfo.securityDeposit || 15000}</div>
+                <div className="text-[11px] text-slate-500">Security Deposit Collected: ₹{Number(selectedBedInfo.securityDeposit ?? 0)}</div>
               </div>
 
               <div>
@@ -3083,7 +3142,7 @@ export default function OwnerDashboardPage() {
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
                 <span className="font-bold text-emerald-900">Final Security Deposit Refund:</span>
                 <span className="text-base font-black text-emerald-700">
-                  ₹{Math.max(0, (selectedBedInfo.securityDeposit || 15000) - ownerCheckoutDeductions).toLocaleString("en-IN")}
+                  ₹{Math.max(0, Number(selectedBedInfo.securityDeposit ?? 0) - ownerCheckoutDeductions).toLocaleString("en-IN")}
                 </span>
               </div>
 

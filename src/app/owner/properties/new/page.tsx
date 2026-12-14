@@ -78,13 +78,7 @@ export default function RegisterPropertyPage() {
       })
       .catch(() => {});
 
-    // Fetch available amenities from API
-    fetch("/api/properties") // or fetch amenities catalog
-      .then((res) => res.json())
-      .catch(() => {});
-
-    // Load default amenities list
-    setAmenities([
+    const defaultAmenities = [
       { id: "wifi", name: "High-Speed Wi-Fi" },
       { id: "ac", name: "Air Conditioning" },
       { id: "meals", name: "Three Homestyle Meals" },
@@ -95,7 +89,18 @@ export default function RegisterPropertyPage() {
       { id: "ro", name: "RO Water Purifier" },
       { id: "housekeeping", name: "Daily Housekeeping" },
       { id: "parking", name: "Two-Wheeler Parking" },
-    ]);
+    ];
+    setAmenities(defaultAmenities);
+
+    // Fetch live amenities catalog from API
+    fetch("/api/amenities")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.amenities && data.amenities.length > 0) {
+          setAmenities(data.amenities);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Quick City Coordinate presets
@@ -171,35 +176,44 @@ export default function RegisterPropertyPage() {
       }
 
       // Automatically create the rooms and generate beds configured in form
+      const roomFailures: string[] = [];
       if (data.property?.id && rooms && rooms.length > 0) {
         for (const rm of rooms) {
           try {
-            await fetch("/api/rooms", {
+            const rmRes = await fetch("/api/rooms", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 propertyId: data.property.id,
                 roomNumber: rm.roomNumber,
-                floorNumber: Number(rm.floorNumber || 1),
+                floorNumber: Number(rm.floorNumber ?? 1),
                 sharingType: rm.sharingType || "DOUBLE",
-                monthlyRent: Number(rm.monthlyRent || startingRent),
-                securityDeposit: Number(rm.securityDeposit || securityDeposit),
-                bedCount: Number(rm.bedCount || 2),
+                monthlyRent: Number(rm.monthlyRent ?? startingRent),
+                securityDeposit: Number(rm.securityDeposit ?? securityDeposit),
+                bedCount: Number(rm.bedCount ?? 2),
                 hasAttachedBath: true,
                 hasBalcony: false,
                 hasAirCondition: false,
               }),
             });
-          } catch (rmErr) {
-            console.warn("Room creation warning:", rmErr);
+            if (!rmRes.ok) {
+              const rmErrData = await rmRes.json().catch(() => ({}));
+              roomFailures.push(`Room ${rm.roomNumber}: ${rmErrData.error || "failed"}`);
+            }
+          } catch (rmErr: any) {
+            roomFailures.push(`Room ${rm.roomNumber}: ${rmErr?.message || "network error"}`);
           }
         }
+      }
+
+      if (roomFailures.length > 0) {
+        setError(`Property created, but some rooms failed: ${roomFailures.join("; ")}`);
       }
 
       setSuccess(true);
       setTimeout(() => {
         router.push("/owner/dashboard");
-      }, 1500);
+      }, roomFailures.length > 0 ? 3000 : 1500);
     } catch (err: any) {
       setError(err.message || "An unexpected error occurred");
     } finally {

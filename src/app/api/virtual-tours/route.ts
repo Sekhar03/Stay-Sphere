@@ -4,6 +4,7 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { createVirtualTourSchema } from "@/lib/validators";
 import { Role } from "@/lib/constants";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function POST(req: NextRequest) {
   try {
@@ -33,9 +34,18 @@ export async function POST(req: NextRequest) {
         title: data.title,
         assetType: data.assetType,
         assetUrl: data.assetUrl,
-        hotspotsJson: data.hotspotsJson || [],
+        hotspotsJson:
+          typeof data.hotspotsJson === "string"
+            ? data.hotspotsJson
+            : JSON.stringify(data.hotspotsJson ?? []),
       },
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${property.id}`),
+      invalidateCachePrefix(`property:detail:${property.slug}`),
+      invalidateCachePrefix("properties:list:"),
+    ]);
 
     return NextResponse.json({ tour }, { status: 201 });
   } catch (error: any) {

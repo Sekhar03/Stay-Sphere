@@ -2,10 +2,11 @@ export const dynamic = 'force-dynamic';
 import nodeCrypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
-import { registerSchema } from "@/lib/validators";
+import { registerSchema, normalizeIndianPhone, buildPhoneCandidates } from "@/lib/validators";
 import { hashPassword } from "@/lib/auth/jwt";
-import { Role, PropertyVerificationStatus } from "@/lib/constants";
+import { Role, PropertyVerificationStatus, FALLBACK_AMENITY_CODE_MAP } from "@/lib/constants";
 import { enforceRateLimit } from "@/lib/rateLimit";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function POST(req: NextRequest) {
   try {
@@ -15,12 +16,15 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const validatedData = registerSchema.parse(body);
 
-    // Check if user already exists by email or phone
+    const normalizedPhone = normalizeIndianPhone(validatedData.phone);
+    const phoneCandidates = buildPhoneCandidates(validatedData.phone);
+
+    // Check if user already exists by email or phone (including normalized phone variants)
     const existing = await prisma.user.findFirst({
       where: {
         OR: [
           { email: validatedData.email.toLowerCase().trim() },
-          ...(validatedData.phone ? [{ phone: validatedData.phone.trim() }] : []),
+          ...phoneCandidates.map((p) => ({ phone: p })),
         ],
       },
     });
@@ -42,7 +46,7 @@ export async function POST(req: NextRequest) {
         data: {
           name: validatedData.name.trim(),
           email: validatedData.email.toLowerCase().trim(),
-          phone: validatedData.phone?.trim() || null,
+          phone: normalizedPhone,
           passwordHash,
           role,
           isActive: false, // Inactive until admin approves
@@ -104,16 +108,16 @@ export async function POST(req: NextRequest) {
             genderPreference: validatedData.genderPreference || "COED",
             foodOption: validatedData.foodOption || "THREE_MEALS",
             menuItems: JSON.stringify(validatedData.menuItems || {}),
-            noticePeriodDays: validatedData.noticePeriodDays || 30,
+            noticePeriodDays: validatedData.noticePeriodDays ?? 30,
             gateClosingTime: validatedData.gateClosingTime || "22:30",
             rules: JSON.stringify([
               "No smoking inside rooms",
               "Visitors allowed in common lounge till 9 PM",
               "Maintain quiet hours after 10 PM",
             ]),
-            startingRent: validatedData.startingRent || 7500,
-            securityDeposit: validatedData.securityDeposit || 10000,
-            maintenanceCharges: validatedData.maintenanceCharges || 0,
+            startingRent: validatedData.startingRent ?? 7500,
+            securityDeposit: validatedData.securityDeposit ?? 10000,
+            maintenanceCharges: validatedData.maintenanceCharges ?? 0,
             electricityCharges: validatedData.electricityCharges || "As per sub-meter consumption",
             isPublished: false, // Not published until admin approves
             verificationStatus: PropertyVerificationStatus.PENDING_VERIFICATION,
@@ -143,11 +147,21 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        // Link amenities if provided
+        // Link amenities if provided (supporting DB IDs as well as fallback codes)
+        let attachedAmenities = 0;
         if (Array.isArray(validatedData.amenityIds) && validatedData.amenityIds.length > 0) {
-          // Find valid amenity IDs in DB
+          const requestedIds = validatedData.amenityIds.map((v) => v.trim()).filter(Boolean);
+          const candidateCodes = requestedIds.map(
+            (v) => FALLBACK_AMENITY_CODE_MAP[v.toLowerCase()] || v.toUpperCase()
+          );
+
           const validAmenities = await tx.amenity.findMany({
-            where: { id: { in: validatedData.amenityIds } },
+            where: {
+              OR: [
+                { id: { in: requestedIds } },
+                { code: { in: candidateCodes } },
+              ],
+            },
             select: { id: true },
           });
 
@@ -158,9 +172,12 @@ export async function POST(req: NextRequest) {
                 amenityId: a.id,
               })),
             });
+            attachedAmenities = validAmenities.length;
           }
-        } else {
-          // Attach first 4-6 amenities as standard default facilities
+        }
+
+        if (attachedAmenities === 0) {
+          // Attach first 6 amenities as standard default facilities
           const standardAmenities = await tx.amenity.findMany({ take: 6, select: { id: true } });
           if (standardAmenities.length > 0) {
             await tx.propertyAmenity.createMany({
@@ -198,9 +215,18 @@ export async function POST(req: NextRequest) {
               roomNumber: roomConfig.roomNumber.trim(),
               floorNumber: Number(roomConfig.floorNumber) || 0,
               sharingType: roomConfig.sharingType || "DOUBLE",
-              monthlyRent: Number(roomConfig.monthlyRent) || validatedData.startingRent || 7500,
+              monthlyRent:
+                roomConfig.monthlyRent !== undefined &&
+                roomConfig.monthlyRent !== null &&
+                Number.isFinite(Number(roomConfig.monthlyRent))
+                  ? Number(roomConfig.monthlyRent)
+                  : validatedData.startingRent ?? 7500,
               securityDeposit:
-                Number(roomConfig.securityDeposit) ?? validatedData.securityDeposit ?? 10000,
+                roomConfig.securityDeposit !== undefined &&
+                roomConfig.securityDeposit !== null &&
+                Number.isFinite(Number(roomConfig.securityDeposit))
+                  ? Number(roomConfig.securityDeposit)
+                  : validatedData.securityDeposit ?? 10000,
               hasAttachedBath: Boolean(roomConfig.hasAttachedBath),
               hasBalcony: Boolean(roomConfig.hasBalcony),
               hasAirCondition: Boolean(roomConfig.hasAirCondition),
@@ -255,6 +281,11 @@ export async function POST(req: NextRequest) {
 
       return user;
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix("admin:stats:"),
+      ...(role === Role.PG_OWNER ? [invalidateCachePrefix("properties:list:")] : []),
+    ]);
 
     // NOTE: We deliberately DO NOT issue an auth session token or cookie here!
     // The account remains inactive until approved by an administrator.

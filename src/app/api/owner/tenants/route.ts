@@ -6,6 +6,8 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role, BedStatus, Permissions } from "@/lib/constants";
 import { hashPassword } from "@/lib/auth/jwt";
+import { normalizeIndianPhone, buildPhoneCandidates } from "@/lib/validators";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 const SAFE_USER_SELECT = {
   id: true,
@@ -119,7 +121,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireAuth([Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN]);
+    const auth = await requireAuth(
+      [Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN],
+      Permissions.TENANT_CREATE
+    );
     if ("errorResponse" in auth) return auth.errorResponse;
 
     const body = await req.json();
@@ -151,7 +156,14 @@ export async function POST(req: NextRequest) {
     const scope = await resolveScopedPropertyAccess(auth.user);
     if ("errorResponse" in scope) return scope.errorResponse;
 
-    const resolvedEmail = (email || `${phone.replace(/\D/g, "")}@staysphere.in`).toLowerCase().trim();
+    const normalizedPhone = normalizeIndianPhone(phone);
+    const phoneCandidates = buildPhoneCandidates(phone);
+    const phoneDigits = String(phone || "").replace(/\D/g, "");
+    const resolvedEmail = (
+      email || `${(phoneDigits || Date.now().toString())}@staysphere.in`
+    )
+      .toLowerCase()
+      .trim();
 
     // 1. Find target Bed strictly within caller's managed properties BEFORE creating user
     const targetBed = await prisma.bed.findFirst({
@@ -180,132 +192,166 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden: Not your property" }, { status: 403 });
     }
 
-    // 2. Find or create user (high-entropy random password for owner-onboarded accounts)
-    let user = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { email: resolvedEmail },
-          ...(phone ? [{ phone }] : []),
-        ],
-      },
-      select: SAFE_USER_SELECT,
-    });
-
-    if (!user) {
-      const tempPassword = crypto.randomBytes(12).toString("base64url");
-      const passwordHash = await hashPassword(tempPassword);
-      user = await prisma.user.create({
-        data: {
-          name,
-          email: resolvedEmail,
-          phone: phone || null,
-          passwordHash,
-          avatarUrl: photoUrl || null,
-          role: Role.CUSTOMER_TENANT,
-          isActive: true,
-          emailVerified: new Date(),
-          phoneVerified: phone ? new Date() : null,
-        },
-        select: SAFE_USER_SELECT,
-      });
-    } else {
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          name: name || user.name,
-          phone: phone || user.phone,
-          avatarUrl: photoUrl || user.avatarUrl,
-        },
-        select: SAFE_USER_SELECT,
-      });
+    if (targetBed.status !== BedStatus.AVAILABLE) {
+      return NextResponse.json(
+        { error: `Bed ${targetBed.bedNumber} is currently ${targetBed.status.toLowerCase()}. Please select an available bed.` },
+        { status: 409 }
+      );
     }
 
-    // 3. Create or update TenantProfile with KYC and document verification
-    let tenantProfile = await prisma.tenantProfile.findUnique({
-      where: { userId: user.id },
-    });
-
-    const kycData = {
-      currentBedId: targetBed.id,
-      emergencyContact: emergencyContact || null,
-      idProofType: idProofType || "Aadhaar Card",
-      idProofNumber: idProofNumber || `DOC-${Math.floor(100000 + Math.random() * 900000)}`,
-      idProofDocumentUrl: idProofDocumentUrl || "/docs/tenant_id.pdf",
-      isKycVerified: false, // Must be verified by Admin
-    };
-
-    if (!tenantProfile) {
-      tenantProfile = await prisma.tenantProfile.create({
-        data: {
-          userId: user.id,
-          ...kycData,
-        },
-      });
-    } else {
-      tenantProfile = await prisma.tenantProfile.update({
-        where: { id: tenantProfile.id },
-        data: kycData,
-      });
-    }
-
-    // 4. Mark bed as OCCUPIED
-    await prisma.bed.update({
-      where: { id: targetBed.id },
-      data: { status: BedStatus.OCCUPIED },
-    });
-
-    // 5. Deactivate any prior allocations for this tenant
-    await prisma.tenantAllocation.updateMany({
-      where: { tenantProfileId: tenantProfile.id, isActive: true },
-      data: { isActive: false },
-    });
-
-    const parsedRent = Number(monthlyRent || targetBed.room.monthlyRent || 7500);
+    const parsedRent = Number(monthlyRent ?? targetBed.room.monthlyRent ?? 7500);
     if (!Number.isFinite(parsedRent) || parsedRent <= 0) {
       return NextResponse.json({ error: "Monthly rent must be a positive number" }, { status: 400 });
     }
     const rentAmt = parsedRent;
     const effectiveCheckIn = checkInDate ? new Date(checkInDate) : new Date();
 
-    // 6. Create active TenantAllocation
-    const allocation = await prisma.tenantAllocation.create({
-      data: {
-        tenantProfileId: tenantProfile.id,
-        bedId: targetBed.id,
-        checkInDate: effectiveCheckIn,
-        monthlyRent: rentAmt,
-        isActive: true,
-      },
-      include: {
-        bed: { include: { room: { include: { property: true } } } },
-      },
-    });
+    // Pre-compute temporary password hash outside DB transaction
+    const tempPassword = crypto.randomBytes(12).toString("base64url");
+    const precomputedHash = await hashPassword(tempPassword);
 
-    // 7. Auto-generate initial Rent Schedule for this month if none exists
-    const now = new Date();
-    const billingMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const dueDate = new Date(now.getFullYear(), now.getMonth(), 5);
+    // 2-7. Atomically upsert tenant, claim AVAILABLE bed via CAS, create allocation & UTC rent schedule
+    const { user, tenantProfile, allocation } = await prisma.$transaction(async (tx) => {
+      // Atomic CAS claim on the bed
+      const claimed = await tx.bed.updateMany({
+        where: { id: targetBed.id, status: BedStatus.AVAILABLE },
+        data: { status: BedStatus.OCCUPIED },
+      });
+      if (claimed.count === 0) {
+        throw new Error("BED_UNAVAILABLE");
+      }
 
-    const existingSchedule = await prisma.rentSchedule.findFirst({
-      where: {
-        tenantProfileId: tenantProfile.id,
-        billingMonth,
-      },
-    });
+      // Clear any stale pointer to this bed so P2002 on currentBedId cannot occur
+      await tx.tenantProfile.updateMany({
+        where: { currentBedId: targetBed.id },
+        data: { currentBedId: null },
+      });
 
-    if (!existingSchedule) {
-      await prisma.rentSchedule.create({
+      let txUser = await tx.user.findFirst({
+        where: {
+          OR: [
+            { email: resolvedEmail },
+            ...phoneCandidates.map((p) => ({ phone: p })),
+          ],
+        },
+        select: SAFE_USER_SELECT,
+      });
+
+      if (!txUser) {
+        txUser = await tx.user.create({
+          data: {
+            name,
+            email: resolvedEmail,
+            phone: normalizedPhone,
+            passwordHash: precomputedHash,
+            avatarUrl: photoUrl || null,
+            role: Role.CUSTOMER_TENANT,
+            isActive: true,
+            emailVerified: new Date(),
+            phoneVerified: normalizedPhone ? new Date() : null,
+          },
+          select: SAFE_USER_SELECT,
+        });
+      } else {
+        txUser = await tx.user.update({
+          where: { id: txUser.id },
+          data: {
+            name: name || txUser.name,
+            phone: normalizedPhone || txUser.phone,
+            avatarUrl: photoUrl || txUser.avatarUrl,
+          },
+          select: SAFE_USER_SELECT,
+        });
+      }
+
+      let txProfile = await tx.tenantProfile.findUnique({
+        where: { userId: txUser.id },
+      });
+
+      const kycData = {
+        currentBedId: targetBed.id,
+        emergencyContact: emergencyContact || null,
+        idProofType: idProofType || "Aadhaar Card",
+        idProofNumber: idProofNumber || `DOC-${Math.floor(100000 + Math.random() * 900000)}`,
+        idProofDocumentUrl: idProofDocumentUrl || "/docs/tenant_id.pdf",
+        isKycVerified: false,
+      };
+
+      if (!txProfile) {
+        txProfile = await tx.tenantProfile.create({
+          data: {
+            userId: txUser.id,
+            ...kycData,
+          },
+        });
+      } else {
+        txProfile = await tx.tenantProfile.update({
+          where: { id: txProfile.id },
+          data: kycData,
+        });
+      }
+
+      // Free previous bed if switching from an active allocation on another bed
+      const prevAllocations = await tx.tenantAllocation.findMany({
+        where: { tenantProfileId: txProfile.id, isActive: true, bedId: { not: targetBed.id } },
+        select: { bedId: true },
+      });
+
+      await tx.tenantAllocation.updateMany({
+        where: { tenantProfileId: txProfile.id, isActive: true },
+        data: { isActive: false, checkOutDate: new Date() },
+      });
+
+      for (const prev of prevAllocations) {
+        await tx.bed.updateMany({
+          where: { id: prev.bedId, status: BedStatus.OCCUPIED },
+          data: { status: BedStatus.AVAILABLE },
+        });
+      }
+
+      const txAlloc = await tx.tenantAllocation.create({
         data: {
-          tenantProfileId: tenantProfile.id,
-          billingMonth,
-          dueDate,
-          amount: rentAmt,
-          lateFee: 0,
-          totalPayable: rentAmt,
-          status: "UPCOMING",
+          tenantProfileId: txProfile.id,
+          bedId: targetBed.id,
+          checkInDate: effectiveCheckIn,
+          monthlyRent: rentAmt,
+          isActive: true,
+        },
+        include: {
+          bed: { include: { room: { include: { property: true } } } },
         },
       });
-    }
+
+      const billingMonth = new Date(
+        Date.UTC(effectiveCheckIn.getUTCFullYear(), effectiveCheckIn.getUTCMonth(), 1)
+      );
+      const dueDate = new Date(
+        Date.UTC(effectiveCheckIn.getUTCFullYear(), effectiveCheckIn.getUTCMonth(), 5)
+      );
+
+      const existingSchedule = await tx.rentSchedule.findFirst({
+        where: {
+          tenantProfileId: txProfile.id,
+          billingMonth,
+        },
+      });
+
+      if (!existingSchedule) {
+        await tx.rentSchedule.create({
+          data: {
+            tenantProfileId: txProfile.id,
+            billingMonth,
+            dueDate,
+            amount: rentAmt,
+            lateFee: 0,
+            totalPayable: rentAmt,
+            status: "UPCOMING",
+          },
+        });
+      }
+
+      return { user: txUser, tenantProfile: txProfile, allocation: txAlloc };
+    });
 
     // 8. Send Welcome Notification to the Tenant
     try {
@@ -339,6 +385,13 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${targetBed.room.propertyId}`),
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
+
     return NextResponse.json({
       message: "Tenant onboarded and bed allocated successfully",
       allocation,
@@ -349,6 +402,12 @@ export async function POST(req: NextRequest) {
       },
     }, { status: 201 });
   } catch (error: any) {
+    if (error?.message === "BED_UNAVAILABLE") {
+      return NextResponse.json(
+        { error: "Selected bed was just booked by another resident. Please choose an available bed." },
+        { status: 409 }
+      );
+    }
     console.error("Create tenant onboarding error:", error);
     return NextResponse.json({ error: "Failed to onboard tenant" }, { status: 500 });
   }
@@ -356,7 +415,10 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const auth = await requireAuth([Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN]);
+    const auth = await requireAuth(
+      [Role.PG_OWNER, Role.PG_STAFF, Role.SUPER_ADMIN],
+      Permissions.TENANT_UPDATE
+    );
     if ("errorResponse" in auth) return auth.errorResponse;
 
     const body = await req.json();
@@ -499,6 +561,9 @@ export async function PATCH(req: NextRequest) {
     } catch (e) {
       console.warn("Audit log warning:", e);
     }
+
+    await invalidateCachePrefix("owner:overview:");
+    await invalidateCachePrefix("admin:stats:");
 
     return NextResponse.json({
       message: isApproving

@@ -9,6 +9,7 @@ import {
   PropertyVerificationStatus,
   Role,
   GenderPreference,
+  FALLBACK_AMENITY_CODE_MAP,
 } from "@/lib/constants";
 import { getOrComputeCached, invalidateCachePrefix } from "@/lib/cache/redisCache";
 import { computePropertyRankScore, scoreSearchRelevance } from "@/lib/search/ranking";
@@ -132,20 +133,27 @@ export async function GET(req: NextRequest) {
     const sortBy = searchParams.get("sortBy") || "createdAt";
     const hasTour = searchParams.get("hasTour") === "true";
 
+    const scope = searchParams.get("scope");
     const session = await getServerSession();
-    const isPublicSearch = Boolean(
-      city || locality || propertyType || gender || food || minRent || maxRent || sharing || search || hasTour || hasRefCoords
-    );
+    const isOwnerScope =
+      scope === "mine" &&
+      Boolean(session && (session.role === Role.PG_OWNER || session.role === Role.SUPER_ADMIN));
 
     const where: any = {};
 
-    if (!isPublicSearch && session && session.role === Role.PG_OWNER) {
+    if (isOwnerScope && session?.role === Role.PG_OWNER) {
       const owner = await prisma.ownerProfile.findUnique({
         where: { userId: session.userId },
         select: { id: true },
       });
-      if (owner?.id) where.ownerId = owner.id;
-    } else {
+      if (!owner?.id) {
+        return NextResponse.json({
+          properties: [],
+          pagination: { total: 0, page, limit, totalPages: 1 },
+        });
+      }
+      where.ownerId = owner.id;
+    } else if (!isOwnerScope) {
       where.isPublished = true;
       where.verificationStatus = PropertyVerificationStatus.APPROVED;
     }
@@ -208,7 +216,7 @@ export async function GET(req: NextRequest) {
     else if (sortBy === "priceDesc") orderBy.startingRent = "desc";
     else orderBy.createdAt = "desc";
 
-    const isPublic = !where.ownerId;
+    const isPublic = !isOwnerScope;
     const cacheKey = isPublic ? buildCanonicalCacheKey(req.nextUrl.searchParams) : null;
 
     const computePayload = async () => {
@@ -280,12 +288,14 @@ export async function GET(req: NextRequest) {
         },
       } as const;
 
+      const candidateTake = Math.min(240, Math.max(48, page * limit));
+
       let [total, candidates] = await queryWithRetry(() =>
         Promise.all([
           prisma.pGProperty.count({ where }),
           prisma.pGProperty.findMany({
             where,
-            take: 48,
+            take: candidateTake,
             orderBy,
             select: candidateSelect as any,
           }),
@@ -298,7 +308,7 @@ export async function GET(req: NextRequest) {
         const fuzzyPool = await queryWithRetry(() =>
           prisma.pGProperty.findMany({
             where: baseWhereWithoutSearch,
-            take: 48,
+            take: candidateTake,
             orderBy: { createdAt: "desc" },
             select: { ...candidateSelect, description: true } as any,
           })
@@ -498,6 +508,25 @@ export async function POST(req: NextRequest) {
 
     const isAutoApproved = auth.user.role === Role.SUPER_ADMIN;
 
+    const requestedAmenityIds = Array.isArray(data.amenityIds)
+      ? data.amenityIds.map((id) => id.trim()).filter(Boolean)
+      : [];
+    const candidateAmenityCodes = requestedAmenityIds.map(
+      (v) => FALLBACK_AMENITY_CODE_MAP[v.toLowerCase()] || v.toUpperCase()
+    );
+    const validAmenities =
+      requestedAmenityIds.length > 0
+        ? await prisma.amenity.findMany({
+            where: {
+              OR: [
+                { id: { in: requestedAmenityIds } },
+                { code: { in: candidateAmenityCodes } },
+              ],
+            },
+            select: { id: true },
+          })
+        : [];
+
     const newProperty = await prisma.pGProperty.create({
       data: {
         ownerId,
@@ -541,8 +570,8 @@ export async function POST(req: NextRequest) {
           })),
         },
         propertyAmenities: {
-          create: data.amenityIds.map((amenityId) => ({
-            amenityId,
+          create: validAmenities.map((a) => ({
+            amenityId: a.id,
           })),
         },
       },
@@ -552,9 +581,11 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    if (isAutoApproved) {
-      await invalidateCachePrefix("properties:list:");
-    }
+    await Promise.allSettled([
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
+      ...(isAutoApproved ? [invalidateCachePrefix("properties:list:")] : []),
+    ]);
 
     return NextResponse.json({ property: newProperty }, { status: 201 });
   } catch (error: any) {

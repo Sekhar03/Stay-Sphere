@@ -111,6 +111,8 @@ export async function GET() {
           idProofNumber: true,
           idProofDocumentUrl: true,
           isKycVerified: true,
+          kycStatus: true,
+          tcAcceptedAt: true,
           rejectionReason: true,
         },
       });
@@ -241,6 +243,7 @@ export async function POST(req: NextRequest) {
           idProofNumber,
           idProofDocumentUrl: idProofDocumentUrl || null,
           isKycVerified: false, // Reset to false pending admin approval
+          kycStatus: "PENDING",
           rejectionReason: null, // Clear any previous rejection
         },
       });
@@ -267,5 +270,46 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     console.error("Submit user KYC error:", error);
     return NextResponse.json({ error: "Failed to submit KYC details" }, { status: 500 });
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const auth = await requireAuth([Role.CUSTOMER_TENANT]);
+    if ("errorResponse" in auth) return auth.errorResponse;
+
+    const body = await req.json();
+    if (!body?.tcAccepted) {
+      return NextResponse.json({ error: "tcAccepted must be true" }, { status: 400 });
+    }
+
+    const clientIp = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
+    const existing = await prisma.tenantProfile.findUnique({
+      where: { userId: auth.user.userId },
+      select: { id: true },
+    });
+
+    const updated = existing
+      ? await prisma.tenantProfile.update({
+          where: { id: existing.id },
+          data: {
+            tcAcceptedAt: new Date(),
+            tcAcceptedIp: clientIp,
+            tcVersion: body.tcVersion || "v1.0-2026",
+          },
+        })
+      : await prisma.tenantProfile.create({
+          data: {
+            userId: auth.user.userId,
+            tcAcceptedAt: new Date(),
+            tcAcceptedIp: clientIp,
+            tcVersion: body.tcVersion || "v1.0-2026",
+          },
+        });
+
+    return NextResponse.json({ success: true, profile: updated });
+  } catch (error) {
+    console.error("Accept rental agreement error:", error);
+    return NextResponse.json({ error: "Failed to update agreement status" }, { status: 500 });
   }
 }

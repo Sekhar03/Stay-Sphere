@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function PATCH(
   req: NextRequest,
@@ -29,38 +30,58 @@ export async function PATCH(
       return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
     }
 
+    if (propertyId !== undefined && propertyId !== null && String(propertyId).trim() !== "") {
+      const targetProp = await prisma.pGProperty.findUnique({
+        where: { id: String(propertyId) },
+        select: { id: true, owner: { select: { userId: true } } },
+      });
+      if (!targetProp) {
+        return NextResponse.json({ error: "Target property not found" }, { status: 404 });
+      }
+      if (auth.user.role !== Role.SUPER_ADMIN && targetProp.owner.userId !== auth.user.userId) {
+        return NextResponse.json({ error: "Forbidden: Target property does not belong to you" }, { status: 403 });
+      }
+    }
+
     const updateData: any = {};
     if (staffRole) updateData.staffRole = staffRole;
     if (propertyId !== undefined) updateData.propertyId = propertyId || null;
     if (permissions && Array.isArray(permissions)) updateData.permissions = JSON.stringify(permissions);
     if (isActive !== undefined) {
       updateData.isActive = Boolean(isActive);
-      // Also update User account active state
-      await prisma.user.update({
-        where: { id: staff.userId },
-        data: { isActive: Boolean(isActive) },
-      });
     }
 
-    const updated = await prisma.staffProfile.update({
-      where: { id },
-      data: updateData,
-      include: {
-        user: { select: { id: true, name: true, email: true, phone: true, isActive: true } },
-        property: { select: { id: true, name: true } },
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      if (isActive !== undefined) {
+        await tx.user.update({
+          where: { id: staff.userId },
+          data: { isActive: Boolean(isActive) },
+        });
+      }
+
+      const staffRec = await tx.staffProfile.update({
+        where: { id },
+        data: updateData,
+        include: {
+          user: { select: { id: true, name: true, email: true, phone: true, isActive: true } },
+          property: { select: { id: true, name: true } },
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: auth.user.userId,
+          action: "STAFF_UPDATED",
+          entityType: "STAFF_PROFILE",
+          entityId: id,
+          metadata: JSON.stringify(updateData),
+        },
+      });
+
+      return staffRec;
     });
 
-    // Audit log
-    await prisma.auditLog.create({
-      data: {
-        userId: auth.user.userId,
-        action: "STAFF_UPDATED",
-        entityType: "STAFF_PROFILE",
-        entityId: id,
-        metadata: JSON.stringify(updateData),
-      },
-    });
+    await invalidateCachePrefix("owner:overview:");
 
     return NextResponse.json({
       staff: {
@@ -109,6 +130,8 @@ export async function DELETE(
         entityId: id,
       },
     });
+
+    await invalidateCachePrefix("owner:overview:");
 
     return NextResponse.json({ message: "Staff member removed successfully" });
   } catch (error) {

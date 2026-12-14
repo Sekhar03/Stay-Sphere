@@ -4,6 +4,7 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { createRoomSchema } from "@/lib/validators";
 import { Role } from "@/lib/constants";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function POST(req: NextRequest) {
   try {
@@ -59,10 +60,23 @@ export async function POST(req: NextRequest) {
       });
     });
 
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${property.id}`),
+      invalidateCachePrefix(`property:detail:${property.slug}`),
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("owner:overview:"),
+    ]);
+
     return NextResponse.json({ room: newRoom }, { status: 201 });
   } catch (error: any) {
     if (error?.errors) {
       return NextResponse.json({ error: error.errors[0]?.message || "Validation error" }, { status: 400 });
+    }
+    if (error?.code === "P2002") {
+      return NextResponse.json(
+        { error: "A room with this room number already exists in this property." },
+        { status: 400 }
+      );
     }
     console.error("Create room error:", error);
     return NextResponse.json({ error: "Failed to create room" }, { status: 500 });

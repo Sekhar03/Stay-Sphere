@@ -29,16 +29,16 @@ export async function GET(req: NextRequest) {
 
     if (city) {
       propertyWhere.address = {
-        city: { contains: city },
+        city: { contains: city, mode: "insensitive" },
       };
     }
 
     if (search) {
       propertyWhere.OR = [
-        { name: { contains: search } },
-        { description: { contains: search } },
-        { address: { city: { contains: search } } },
-        { address: { locality: { contains: search } } },
+        { name: { contains: search, mode: "insensitive" } },
+        { description: { contains: search, mode: "insensitive" } },
+        { address: { city: { contains: search, mode: "insensitive" } } },
+        { address: { locality: { contains: search, mode: "insensitive" } } },
       ];
     }
 

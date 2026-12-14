@@ -4,6 +4,7 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role, PropertyVerificationStatus } from "@/lib/constants";
 import { sendEmail, getAccountApprovalTemplate, getAccountRejectionTemplate } from "@/lib/email/mailer";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 // GET /api/admin/kyc?type=OWNER|TENANT|ALL&status=PENDING|VERIFIED|ALL
 export async function GET(req: NextRequest) {
@@ -346,6 +347,7 @@ export async function PATCH(req: NextRequest) {
           where: { id: profileId },
           data: {
             isKycVerified: isApproved,
+            kycStatus: isApproved ? "APPROVED" : "REJECTED",
             rejectionReason: isApproved ? null : rejectionReason || "Documents require revision",
           },
         });
@@ -359,10 +361,8 @@ export async function PATCH(req: NextRequest) {
       });
     }
 
-    // Determine domain / host URL for login button in email
-    const protocol = req.headers.get("x-forwarded-proto") || "http";
-    const host = req.headers.get("host") || "localhost:3000";
-    const baseUrl = `${protocol}://${host}`;
+    // Use configured canonical app URL instead of trusting client Host header
+    const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
     const loginUrl = `${baseUrl}/login`;
 
     // Send email with login details upon approval or rejection
@@ -429,6 +429,13 @@ export async function PATCH(req: NextRequest) {
         }),
       },
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("property:detail:"),
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
 
     return NextResponse.json({
       success: true,

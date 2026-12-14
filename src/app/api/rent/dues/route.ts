@@ -59,7 +59,13 @@ export async function GET() {
       return NextResponse.json({ error: "Tenant profile not found" }, { status: 404 });
     }
 
-    return NextResponse.json({ tenantProfile });
+    const notifications = await prisma.notification.findMany({
+      where: { userId: auth.user.userId },
+      orderBy: { createdAt: "desc" },
+      take: 25,
+    });
+
+    return NextResponse.json({ tenantProfile, notifications });
   } catch (error) {
     console.error("Fetch rent dues error:", error);
     return NextResponse.json({ error: "Failed to fetch rent details" }, { status: 500 });

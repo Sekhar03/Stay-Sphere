@@ -100,6 +100,7 @@ export async function GET(
         isPublic,
         property: {
           ...property,
+          foodIncluded: property.foodOption !== "NONE",
           avgRating: parseFloat(avgRating.toFixed(1)),
           reviewCount: ratingsCount,
         },
@@ -149,15 +150,6 @@ export async function DELETE(
       return NextResponse.json({ error: "Property not found" }, { status: 404 });
     }
 
-    // Hide unpublished or unapproved listings from public viewers
-    if (!property.isPublished || property.verificationStatus !== PropertyVerificationStatus.APPROVED) {
-      const session = await getServerSession();
-      const canViewUnpublished = session ? await canManageProperty(session, property.id) : false;
-      if (!canViewUnpublished) {
-        return NextResponse.json({ error: "Property not found" }, { status: 404 });
-      }
-    }
-
     if (auth.user.role !== Role.SUPER_ADMIN && property.owner.userId !== auth.user.userId) {
       return NextResponse.json({ error: "Forbidden: Not your property" }, { status: 403 });
     }
@@ -165,7 +157,10 @@ export async function DELETE(
     await prisma.pGProperty.delete({ where: { id } });
     await Promise.all([
       invalidateCachePrefix(`property:detail:${id}`),
+      invalidateCachePrefix(`property:detail:${property.slug}`),
       invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
     ]);
 
     return NextResponse.json({ message: "Property deleted successfully" });

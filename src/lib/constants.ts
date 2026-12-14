@@ -219,3 +219,18 @@ export const TicketStatus = {
   CLOSED: "CLOSED",
 } as const;
 export type TicketStatus = (typeof TicketStatus)[keyof typeof TicketStatus];
+
+// Maps UI fallback amenity IDs / slugs to canonical DB Amenity.code values
+export const FALLBACK_AMENITY_CODE_MAP: Record<string, string> = {
+  wifi: "WIFI",
+  ac: "AC",
+  meals: "MEALS",
+  power: "POWER_BACKUP",
+  cctv: "CCTV",
+  ro: "RO_WATER",
+  laundry: "LAUNDRY",
+  housekeeping: "HOUSEKEEPING",
+  parking: "PARKING",
+  geyser: "GEYSER",
+  biometric: "BIOMETRIC",
+};

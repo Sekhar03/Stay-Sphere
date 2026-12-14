@@ -1,5 +1,6 @@
 import prisma from "@/lib/db/prisma";
 import { BedStatus, BookingStatus } from "@/lib/constants";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 const SWEEP_COOLDOWN_MS = 45_000;
 let lastSweepAt = 0;
@@ -55,7 +56,7 @@ export async function releaseExpiredBedHolds(options?: {
       .filter((id): id is string => Boolean(id));
 
     try {
-      return await prisma.$transaction(async (tx) => {
+      const outcome = await prisma.$transaction(async (tx) => {
         // Atomic CAS update across all expired holds
         const updatedBookings = await tx.booking.updateMany({
           where: {
@@ -67,7 +68,7 @@ export async function releaseExpiredBedHolds(options?: {
         });
 
         if (updatedBookings.count === 0) {
-          return { releasedCount: 0, expiredBookings: [] };
+          return { releasedCount: 0, expiredBookings: [] as string[] };
         }
 
         let releasedCount = 0;
@@ -97,6 +98,17 @@ export async function releaseExpiredBedHolds(options?: {
           expiredBookings: expiredBookings.map((b) => b.bookingReference),
         };
       });
+
+      if (outcome.releasedCount > 0 || outcome.expiredBookings.length > 0) {
+        await Promise.allSettled([
+          invalidateCachePrefix("property:detail:"),
+          invalidateCachePrefix("properties:list:"),
+          invalidateCachePrefix("owner:overview:"),
+          invalidateCachePrefix("admin:stats:"),
+        ]);
+      }
+
+      return outcome;
     } catch (err) {
       console.error("Failed to release expired bed holds:", err);
       return { releasedCount: 0, expiredBookings: [] };

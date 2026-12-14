@@ -19,9 +19,10 @@ import {
 
 interface UpiCheckoutButtonProps {
   amount: number;
-  paymentType: "BOOKING_ADVANCE" | "SECURITY_DEPOSIT" | "MONTHLY_RENT";
+  paymentType: "BOOKING_ADVANCE" | "SECURITY_DEPOSIT" | "MONTHLY_RENT" | "MAINTENANCE_FEE" | "PENALTY";
   bookingId?: string;
   invoiceId?: string;
+  rentScheduleId?: string;
   userEmail?: string;
   userName?: string;
   userPhone?: string;
@@ -37,6 +38,7 @@ export default function UpiCheckoutButton({
   paymentType,
   bookingId,
   invoiceId,
+  rentScheduleId,
   userEmail = "tenant@staysphere.in",
   userName = "Valued Tenant",
   userPhone = "9876543210",
@@ -56,6 +58,7 @@ export default function UpiCheckoutButton({
     paymentUrl: string;
     upiIntent?: string;
     amount: number;
+    invoiceId?: string;
   } | null>(null);
 
   // Modal interactions
@@ -133,7 +136,7 @@ export default function UpiCheckoutButton({
           body: JSON.stringify({
             upiOrderReference: orderId,
             bookingId,
-            invoiceId,
+            invoiceId: orderData?.invoiceId || invoiceId,
             utr: utr?.trim() || undefined,
           }),
         });
@@ -144,6 +147,10 @@ export default function UpiCheckoutButton({
 
         // Backend sends { status, error } for non-paid states
         const backendStatus: string = data.status || "";
+        if (backendStatus === "refund_required" && data.error) {
+          setVerifyMessage(data.error);
+          return "failed";
+        }
         if (backendStatus === "review") return "review";
         if (backendStatus === "failed") return "failed";
         if (backendStatus === "expired") return "expired";
@@ -152,7 +159,7 @@ export default function UpiCheckoutButton({
         return "pending";
       }
     },
-    [bookingId, invoiceId]
+    [bookingId, invoiceId, orderData]
   );
 
   // ── Auto-polling: every 8 s while modal open, timer alive, not settled ────
@@ -258,6 +265,7 @@ export default function UpiCheckoutButton({
           paymentType,
           bookingId,
           invoiceId,
+          rentScheduleId,
           customerMobile: sanitizedPhone || "9876543210",
         }),
       });
@@ -354,10 +362,11 @@ export default function UpiCheckoutButton({
   };
 
   // ── Build UPI intent & QR ─────────────────────────────────────────────────
+  const effectiveAmount = Number(orderData?.amount ?? amount);
   const orderRefId = (orderData?.orderId || "ORDREF").replace(/[^a-zA-Z0-9_-]/g, "");
   const upiQuery = `pa=${encodeURIComponent(merchantVpa)}&pn=${encodeURIComponent(
     merchantName
-  )}&am=${amount.toFixed(2)}&cu=INR&tr=${encodeURIComponent(orderRefId)}&tn=${encodeURIComponent(
+  )}&am=${effectiveAmount.toFixed(2)}&cu=INR&tr=${encodeURIComponent(orderRefId)}&tn=${encodeURIComponent(
     `StaySphere ${paymentType.replace(/_/g, " ")}`
   )}`;
   const upiIntentUri = orderData?.upiIntent || `upi://pay?${upiQuery}`;
@@ -549,7 +558,7 @@ export default function UpiCheckoutButton({
                 <div>
                   <div className="text-[10px] uppercase tracking-wider text-slate-400">Total Amount</div>
                   <div className="text-3xl sm:text-4xl font-black text-white tabular-nums tracking-tight mt-0.5">
-                    ₹{amount.toLocaleString("en-IN")}
+                    ₹{effectiveAmount.toLocaleString("en-IN")}
                   </div>
                   <div className="text-[11px] text-blue-300 font-medium mt-1">
                     {paymentType.replace(/_/g, " ")}

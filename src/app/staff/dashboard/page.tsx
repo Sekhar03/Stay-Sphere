@@ -124,7 +124,7 @@ export default function StaffDashboardPage() {
       ]);
 
       if (overviewRes.status === 401 || overviewRes.status === 403) {
-        router.push("/portal/owner?redirect=/staff/dashboard");
+        router.push("/owner?redirect=/staff/dashboard");
         return;
       }
 
@@ -150,7 +150,14 @@ export default function StaffDashboardPage() {
       }
       if (bedsRes.ok) {
         const data = await bedsRes.json();
-        setLiveBeds(data.beds || []);
+        const loadedBeds = data.beds || [];
+        setLiveBeds(loadedBeds);
+        const firstVacant = loadedBeds.find((b: any) => b.status === "vacant");
+        if (firstVacant) {
+          setNewTenantForm((prev) =>
+            prev.roomBed ? prev : { ...prev, roomBed: firstVacant.id || firstVacant.bedNumber }
+          );
+        }
       }
       if (tenantsRes.ok) {
         const data = await tenantsRes.json();
@@ -291,7 +298,7 @@ export default function StaffDashboardPage() {
     if (!selectedNoticeBed) return;
     setCheckoutSubmitting(true);
     try {
-      const originalDeposit = selectedNoticeBed.securityDeposit || 15000;
+      const originalDeposit = Number(selectedNoticeBed.securityDeposit ?? 0);
       const refund = Math.max(0, originalDeposit - checkoutDeductions);
       const res = await fetch("/api/owner/tenants/checkout", {
         method: "POST",
@@ -389,7 +396,7 @@ export default function StaffDashboardPage() {
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/portal/owner");
+    router.push("/owner");
     router.refresh();
   };
 
@@ -1094,7 +1101,7 @@ export default function StaffDashboardPage() {
                             >
                               {rs.status}
                             </span>
-                            {rs.status !== "PAID" && hasPermission("rent.collect") && (
+                            {rs.status !== "PAID" && rs.status !== "WAIVED" && hasPermission("rent.collect") && (
                               <button
                                 onClick={() => {
                                   setSelectedSchedule(rs);
@@ -1312,16 +1319,14 @@ export default function StaffDashboardPage() {
                     liveBeds
                       .filter((b) => b.status === "vacant")
                       .map((b) => (
-                        <option key={b.id || b.bedNumber} value={b.bedNumber}>
+                        <option key={b.id || b.bedNumber} value={b.id || b.bedNumber}>
                           Room {b.roomNumber} · Bed {b.bedNumber} (Vacant)
                         </option>
                       ))
                   ) : (
-                    <>
-                      <option value="104-A">Room 104 · Bed A (Vacant - 14 days)</option>
-                      <option value="202-B">Room 202 · Bed B (Vacant - 7 days)</option>
-                      <option value="108-B">Room 108 · Bed B (On Notice)</option>
-                    </>
+                    <option value="" disabled>
+                      No vacant beds available right now
+                    </option>
                   )}
                 </select>
               </div>
@@ -1457,7 +1462,7 @@ export default function StaffDashboardPage() {
             <div className="space-y-3 text-xs">
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
                 <div className="font-bold text-slate-900">{selectedNoticeBed.tenantName || "Resident"}</div>
-                <div className="text-[11px] text-slate-500">Security Deposit Collected: ₹{selectedNoticeBed.securityDeposit || 15000}</div>
+                <div className="text-[11px] text-slate-500">Security Deposit Collected: ₹{Number(selectedNoticeBed.securityDeposit ?? 0)}</div>
               </div>
 
               <div>
@@ -1483,7 +1488,7 @@ export default function StaffDashboardPage() {
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
                 <span className="font-bold text-emerald-900">Final Security Deposit Refund:</span>
                 <span className="text-base font-black text-emerald-700">
-                  ₹{Math.max(0, (selectedNoticeBed.securityDeposit || 15000) - checkoutDeductions).toLocaleString("en-IN")}
+                  ₹{Math.max(0, Number(selectedNoticeBed.securityDeposit ?? 0) - checkoutDeductions).toLocaleString("en-IN")}
                 </span>
               </div>
 

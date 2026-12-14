@@ -18,6 +18,8 @@ const ALLOWED_MIME_TYPES = new Set([
 const ALLOWED_PURPOSES = new Set([
   "KYC",
   "PROPERTY_PHOTO",
+  "PROPERTY_DOCUMENT",
+  "AGREEMENT",
   "PANORAMA",
   "TICKET",
   "PROFILE",

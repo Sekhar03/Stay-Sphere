@@ -177,6 +177,7 @@ export const createBookingSchema = z.object({
 export const createPaymentOrderSchema = z.object({
   bookingId: z.string().optional(),
   invoiceId: z.string().optional(),
+  rentScheduleId: z.string().optional(),
   amount: z.number().positive(),
   customerMobile: z.string().optional(),
   paymentType: z.enum([
@@ -219,3 +220,36 @@ export const createReviewSchema = z.object({
   comment: z.string().min(10),
   photos: z.array(safeUrlSchema).default([]),
 });
+
+export function normalizeIndianPhone(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const digits = trimmed.replace(/\D/g, "");
+  if (!digits) return trimmed;
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
+  if (digits.length === 11 && digits.startsWith("0")) return `+91${digits.slice(1)}`;
+  return `+${digits}`;
+}
+
+export function buildPhoneCandidates(raw?: string | null): string[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const digits = trimmed.replace(/\D/g, "");
+  const set = new Set<string>([trimmed]);
+  if (digits) {
+    set.add(digits);
+    set.add(`+${digits}`);
+    if (digits.length >= 10) {
+      const last10 = digits.slice(-10);
+      set.add(last10);
+      set.add(`+91${last10}`);
+      set.add(`+91 ${last10}`);
+    }
+  }
+  const canonical = normalizeIndianPhone(trimmed);
+  if (canonical) set.add(canonical);
+  return Array.from(set).filter(Boolean);
+}

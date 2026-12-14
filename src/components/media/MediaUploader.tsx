@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
   UploadCloud,
   CheckCircle2,
@@ -65,10 +65,29 @@ export default function MediaUploader({
   const [queue, setQueue] = useState<FileUploadQueueItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const itemsRef = useRef<UploadedMediaItem[]>(existingMedia);
+  const onMediaChangeRef = useRef(onMediaChange);
+  const shouldNotifyRef = useRef(false);
 
-  const notifyChange = (updated: UploadedMediaItem[]) => {
-    setItems(updated);
-    if (onMediaChange) onMediaChange(updated);
+  useEffect(() => {
+    itemsRef.current = items;
+    if (shouldNotifyRef.current) {
+      shouldNotifyRef.current = false;
+      onMediaChangeRef.current?.(items);
+    }
+  }, [items]);
+
+  useEffect(() => {
+    onMediaChangeRef.current = onMediaChange;
+  }, [onMediaChange]);
+
+  const mutateItems = (updater: (prev: UploadedMediaItem[]) => UploadedMediaItem[]) => {
+    shouldNotifyRef.current = true;
+    setItems((prev) => {
+      const next = updater(prev);
+      itemsRef.current = next;
+      return next;
+    });
   };
 
   const handleFilesSelected = (files: FileList | File[]) => {
@@ -101,18 +120,28 @@ export default function MediaUploader({
     setQueue((prev) => [...prev, ...newQueueItems]);
 
     // Kick off background upload for each item independently
-    newQueueItems.forEach((qItem) => processUploadQueueItem(qItem));
+    const startCount = itemsRef.current.length;
+    const hasCover = itemsRef.current.some((i) => i.isCover);
+    newQueueItems.forEach((qItem, idx) =>
+      processUploadQueueItem(qItem, !hasCover && idx === 0, startCount + idx)
+    );
   };
 
   const updateQueueItem = (id: string, patch: Partial<FileUploadQueueItem>) => {
     setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   };
 
-  const processUploadQueueItem = async (qItem: FileUploadQueueItem) => {
+  const processUploadQueueItem = async (
+    qItem: FileUploadQueueItem,
+    isCoverFlag = false,
+    sortOrderIndex = itemsRef.current.length
+  ) => {
     try {
       // Step 3: Client compression (Web Worker)
       updateQueueItem(qItem.id, { status: "COMPRESSING", progress: 15 });
       const compressedFile = await compressImage(qItem.file, qItem.kind);
+
+      const purpose = qItem.kind === "PHOTO" ? "PROPERTY_PHOTO" : qItem.kind;
 
       // Step 4: Request presigned upload URL from App API
       updateQueueItem(qItem.id, { status: "GETTING_URL", progress: 35 });
@@ -120,16 +149,53 @@ export default function MediaUploader({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          purpose: qItem.kind === "PHOTO" ? "PROPERTY_PHOTO" : qItem.kind,
+          purpose,
           fileType: compressedFile.type || "image/webp",
           size: compressedFile.size,
           propertyId,
           roomId,
           ticketId,
-          isCover: items.length === 0,
-          sortOrder: items.length,
+          isCover: isCoverFlag,
+          sortOrder: sortOrderIndex,
         }),
       });
+
+      // Fallback to anonymous upload endpoint during pre-login flows (e.g. owner registration)
+      if (urlRes.status === 401) {
+        updateQueueItem(qItem.id, { status: "UPLOADING", progress: 65 });
+        const formData = new FormData();
+        formData.append("file", compressedFile);
+        formData.append("purpose", purpose);
+
+        const directRes = await fetch("/api/media/upload", {
+          method: "POST",
+          body: formData,
+        });
+        const directData = await directRes.json();
+        if (!directRes.ok) {
+          throw new Error(directData.error || "Photo upload failed");
+        }
+
+        const finalizedAnonymous: UploadedMediaItem = {
+          id: directData.mediaId || `anon_${Date.now()}`,
+          url: directData.url,
+          isCover: isCoverFlag,
+          sortOrder: sortOrderIndex,
+          bytes: directData.size,
+        };
+
+        updateQueueItem(qItem.id, {
+          status: "DONE",
+          progress: 100,
+          mediaId: finalizedAnonymous.id,
+          serverUrl: finalizedAnonymous.url,
+        });
+
+        mutateItems((prev) =>
+          prev.some((x) => x.id === finalizedAnonymous.id) ? prev : [...prev, finalizedAnonymous]
+        );
+        return;
+      }
 
       const urlData = await urlRes.json();
       if (!urlRes.ok) {
@@ -144,10 +210,10 @@ export default function MediaUploader({
           url: urlData.media.url,
           variants: urlData.media.variants,
           blurData: urlData.media.blurData,
-          isCover: urlData.media.isCover,
-          sortOrder: urlData.media.sortOrder,
+          isCover: urlData.media.isCover ?? isCoverFlag,
+          sortOrder: urlData.media.sortOrder ?? sortOrderIndex,
         };
-        notifyChange([...items, newItem]);
+        mutateItems((prev) => (prev.some((x) => x.id === newItem.id) ? prev : [...prev, newItem]));
         return;
       }
 
@@ -193,15 +259,11 @@ export default function MediaUploader({
         url: completeData.media.url,
         variants: completeData.variants,
         blurData: completeData.blurData,
-        isCover: completeData.media.isCover,
-        sortOrder: completeData.media.sortOrder,
+        isCover: completeData.media.isCover ?? isCoverFlag,
+        sortOrder: completeData.media.sortOrder ?? sortOrderIndex,
       };
 
-      setItems((prev) => {
-        const next = [...prev, finalizedItem];
-        if (onMediaChange) onMediaChange(next);
-        return next;
-      });
+      mutateItems((prev) => (prev.some((x) => x.id === finalizedItem.id) ? prev : [...prev, finalizedItem]));
     } catch (err: any) {
       console.error("Queue item upload failed:", err);
       updateQueueItem(qItem.id, {
@@ -213,7 +275,8 @@ export default function MediaUploader({
 
   const handleRetryItem = (qItem: FileUploadQueueItem) => {
     updateQueueItem(qItem.id, { status: "QUEUED", progress: 0, errorMessage: undefined });
-    processUploadQueueItem(qItem);
+    const hasCover = itemsRef.current.some((i) => i.isCover);
+    processUploadQueueItem(qItem, !hasCover, itemsRef.current.length);
   };
 
   const handleRemoveQueueItem = (id: string) => {
@@ -221,16 +284,22 @@ export default function MediaUploader({
   };
 
   const handleRemoveExistingItem = (id: string) => {
-    const updated = items.filter((item) => item.id !== id);
-    notifyChange(updated);
+    mutateItems((prev) => {
+      const remaining = prev.filter((item) => item.id !== id);
+      if (remaining.length > 0 && !remaining.some((item) => item.isCover)) {
+        return remaining.map((item, idx) => ({ ...item, isCover: idx === 0 }));
+      }
+      return remaining;
+    });
   };
 
   const handleSetCover = (id: string) => {
-    const updated = items.map((item) => ({
-      ...item,
-      isCover: item.id === id,
-    }));
-    notifyChange(updated);
+    mutateItems((prev) =>
+      prev.map((item) => ({
+        ...item,
+        isCover: item.id === id,
+      }))
+    );
   };
 
   return (

@@ -5,6 +5,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { canManageProperty, resolveScopedPropertyAccess } from "@/lib/auth/ownership";
 import { Role } from "@/lib/constants";
 import { allocateExactBillSplit } from "@/lib/billing/split";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 // GET /api/owner/electricity - Get all rooms with current active tenants for meter reading
 export async function GET(req: NextRequest) {
@@ -209,6 +210,12 @@ export async function POST(req: NextRequest) {
     const dueDate = new Date(
       Date.UTC(billingDate.getUTCFullYear(), billingDate.getUTCMonth(), 5)
     );
+    const nextMonthStart = new Date(
+      Date.UTC(billingDate.getUTCFullYear(), billingDate.getUTCMonth() + 1, 1)
+    );
+    const nextMonthDueDate = new Date(
+      Date.UTC(billingDate.getUTCFullYear(), billingDate.getUTCMonth() + 1, 5)
+    );
 
     // Apply charges in a database transaction
     const settledTenants = await prisma.$transaction(async (tx) => {
@@ -217,7 +224,9 @@ export async function POST(req: NextRequest) {
       for (const tenant of activeTenants) {
         const tenantShare = shareByTenantId.get(tenant.tenantProfileId) ?? perTenantShare;
 
-        // Find or create RentSchedule for this month
+        // Find RentSchedule for this month
+        let targetMonthStart = startOfMonth;
+        let targetDueDate = dueDate;
         let schedule = await tx.rentSchedule.findFirst({
           where: {
             tenantProfileId: tenant.tenantProfileId,
@@ -225,22 +234,44 @@ export async function POST(req: NextRequest) {
           },
         });
 
+        // Never modify or reopen an already-PAID/WAIVED schedule (avoids double-charging rent);
+        // roll the electricity charge onto the upcoming next-month schedule instead.
+        if (schedule && (schedule.status === "PAID" || schedule.status === "WAIVED")) {
+          targetMonthStart = nextMonthStart;
+          targetDueDate = nextMonthDueDate;
+          schedule = await tx.rentSchedule.findFirst({
+            where: {
+              tenantProfileId: tenant.tenantProfileId,
+              billingMonth: nextMonthStart,
+            },
+          });
+        }
+
         if (schedule) {
-          // Add electricity charge to existing schedule
+          const newAmount = schedule.amount + tenantShare;
+          const newTotal = schedule.totalPayable + tenantShare;
           schedule = await tx.rentSchedule.update({
             where: { id: schedule.id },
             data: {
-              amount: schedule.amount + tenantShare,
-              totalPayable: schedule.totalPayable + tenantShare,
+              amount: newAmount,
+              totalPayable: newTotal,
+            },
+          });
+
+          // Keep any open unpaid invoice for this schedule synchronized
+          await tx.invoice.updateMany({
+            where: { rentScheduleId: schedule.id, isPaid: false },
+            data: {
+              amount: newAmount,
+              totalAmount: newTotal,
             },
           });
         } else {
-          // Create new schedule if none exists
           schedule = await tx.rentSchedule.create({
             data: {
               tenantProfileId: tenant.tenantProfileId,
-              billingMonth: startOfMonth,
-              dueDate: dueDate,
+              billingMonth: targetMonthStart,
+              dueDate: targetDueDate,
               amount: tenantShare,
               totalPayable: tenantShare,
               status: "DUE",
@@ -254,7 +285,7 @@ export async function POST(req: NextRequest) {
             data: {
               userId: tenant.userId,
               title: `Electricity Bill Calculated: Room ${room.roomNumber}`,
-              message: `Sub-meter reading: ${netUnits} units @ ₹${rate}/unit = ₹${totalRoomBill}. Split across ${activeTenants.length} occupants: Your share is ₹${tenantShare}. Added to your ${startOfMonth.toLocaleString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" })} bill.`,
+              message: `Sub-meter reading: ${netUnits} units @ ₹${rate}/unit = ₹${totalRoomBill}. Split across ${activeTenants.length} occupants: Your share is ₹${tenantShare}. Added to your ${targetMonthStart.toLocaleString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" })} bill.`,
               link: "/dashboard",
             },
           });
@@ -294,6 +325,8 @@ export async function POST(req: NextRequest) {
 
       return results;
     });
+
+    await Promise.allSettled([invalidateCachePrefix("owner:overview:")]);
 
     return NextResponse.json({
       message: `Electricity bill of ₹${totalRoomBill} successfully split among ${activeTenants.length} occupants!`,

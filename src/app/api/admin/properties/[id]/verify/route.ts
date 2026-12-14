@@ -28,7 +28,7 @@ export async function POST(
       );
     }
 
-    const property = await prisma.pGProperty.findUnique({ where: { id }, select: { id: true } });
+    const property = await prisma.pGProperty.findUnique({ where: { id }, select: { id: true, slug: true } });
     if (!property) {
       return NextResponse.json({ error: "Property not found" }, { status: 404 });
     }
@@ -45,7 +45,13 @@ export async function POST(
       },
     });
 
-    await invalidateCachePrefix("properties:list:");
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${id}`),
+      invalidateCachePrefix(`property:detail:${property.slug}`),
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
 
     await prisma.auditLog.create({
       data: {

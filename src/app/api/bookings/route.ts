@@ -8,6 +8,7 @@ import { BedStatus, BookingStatus, Role } from "@/lib/constants";
 import { releaseExpiredBedHolds } from "@/lib/bookings/bedHoldManager";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import { generateSecureReference } from "@/lib/billing/split";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 const ALLOWED_BOOKING_STATUSES = new Set<string>([
   ...Object.values(BookingStatus),
@@ -120,10 +121,10 @@ export async function POST(req: NextRequest) {
       const lockExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
       const bookingReference = generateSecureReference(`STAY-${new Date().getFullYear()}`, 4);
 
-      // Calculate initial payable: 1 Month Rent or Booking Advance + Security Deposit
-      const bookingAdvance = Number(room.monthlyRent);
+      // Initial booking reserve requires ₹2,000 token advance; remaining rent + deposit settled at/before move-in
+      const bookingAdvance = Math.min(2000, Number(room.monthlyRent));
       const deposit = Number(room.securityDeposit);
-      const totalPayableNow = bookingAdvance + deposit;
+      const totalPayableNow = Number(room.monthlyRent) + deposit;
 
       const booking = await tx.booking.create({
         data: {
@@ -157,6 +158,14 @@ export async function POST(req: NextRequest) {
 
       return booking;
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${result.propertyId}`),
+      invalidateCachePrefix(`property:detail:${result.property?.slug}`),
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
 
     return NextResponse.json({ booking: result }, { status: 201 });
   } catch (error: any) {
@@ -319,10 +328,10 @@ export async function PATCH(req: NextRequest) {
             });
           }
 
-          // Step 17: Automatically generate upcoming rent schedule
+          // Step 17: Automatically generate upcoming rent schedule using normalized UTC dates
           const checkIn = new Date(booking.checkInDate);
-          const billingMonth = new Date(checkIn.getFullYear(), checkIn.getMonth(), 1);
-          const dueDate = new Date(checkIn.getFullYear(), checkIn.getMonth(), 5);
+          const billingMonth = new Date(Date.UTC(checkIn.getUTCFullYear(), checkIn.getUTCMonth(), 1));
+          const dueDate = new Date(Date.UTC(checkIn.getUTCFullYear(), checkIn.getUTCMonth(), 5));
 
           const existingSchedule = await tx.rentSchedule.findFirst({
             where: {
@@ -345,15 +354,35 @@ export async function PATCH(req: NextRequest) {
             });
           }
         } else if (status === "CANCELLED" || status === "REJECTED" || status === "COMPLETED" || status === "NO_SHOW") {
-          await tx.bed.update({
-            where: { id: booking.bedId },
-            data: { status: BedStatus.AVAILABLE },
-          });
-
           await tx.tenantAllocation.updateMany({
             where: { bookingId: booking.id },
             data: { isActive: false, checkOutDate: new Date() },
           });
+
+          // Clear currentBedId so future allocations to this bed never hit unique constraint P2002
+          await tx.tenantProfile.updateMany({
+            where: {
+              userId: booking.tenantUserId,
+              currentBedId: booking.bedId,
+            },
+            data: { currentBedId: null },
+          });
+
+          const otherActiveAllocation = await tx.tenantAllocation.findFirst({
+            where: {
+              bedId: booking.bedId,
+              isActive: true,
+              bookingId: { not: booking.id },
+            },
+            select: { id: true },
+          });
+
+          if (!otherActiveAllocation) {
+            await tx.bed.update({
+              where: { id: booking.bedId },
+              data: { status: BedStatus.AVAILABLE },
+            });
+          }
         }
       }
 
@@ -379,6 +408,13 @@ export async function PATCH(req: NextRequest) {
 
       return b;
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix(`property:detail:${booking.propertyId}`),
+      invalidateCachePrefix("properties:list:"),
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("admin:stats:"),
+    ]);
 
     return NextResponse.json({ booking: updated });
   } catch (error) {

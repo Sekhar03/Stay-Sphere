@@ -4,6 +4,7 @@ import prisma from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
 import { sendEmail, getAccountApprovalTemplate } from "@/lib/email/mailer";
+import { invalidateCachePrefix } from "@/lib/cache/redisCache";
 
 export async function GET(req: NextRequest) {
   try {
@@ -20,9 +21,9 @@ export async function GET(req: NextRequest) {
     }
     if (search) {
       where.OR = [
-        { name: { contains: search } },
-        { email: { contains: search } },
-        { phone: { contains: search } },
+        { name: { contains: search, mode: "insensitive" } },
+        { email: { contains: search, mode: "insensitive" } },
+        { phone: { contains: search, mode: "insensitive" } },
       ];
     }
 
@@ -81,6 +82,32 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "User ID is required" }, { status: 400 });
     }
 
+    const existingUser = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        isActive: true,
+        role: true,
+        name: true,
+        ownerProfile: { select: { id: true } },
+        tenantProfile: { select: { id: true } },
+      },
+    });
+
+    if (!existingUser) {
+      return NextResponse.json({ error: "User not found" }, { status: 404 });
+    }
+
+    if (
+      userId === auth.user.userId &&
+      (isActive === false || (role !== undefined && role !== existingUser.role))
+    ) {
+      return NextResponse.json(
+        { error: "Cannot deactivate or change role of your own Super Admin account" },
+        { status: 400 }
+      );
+    }
+
     const updateData: any = {};
     if (isActive !== undefined) updateData.isActive = Boolean(isActive);
     if (role !== undefined) {
@@ -90,34 +117,59 @@ export async function PATCH(req: NextRequest) {
       updateData.role = role;
     }
 
-    if (isKycVerified !== undefined) {
-      await prisma.ownerProfile.updateMany({
-        where: { userId },
-        data: { isKycVerified: Boolean(isKycVerified) },
-      });
-      await prisma.tenantProfile.updateMany({
-        where: { userId },
-        data: { isKycVerified: Boolean(isKycVerified) },
-      });
-    }
+    const updated = await prisma.$transaction(async (tx) => {
+      if (role === Role.PG_OWNER && !existingUser.ownerProfile) {
+        await tx.ownerProfile.create({
+          data: {
+            userId,
+            companyName: `${existingUser.name}'s Living`,
+            isKycVerified: Boolean(isKycVerified),
+          },
+        });
+      }
+      if (role === Role.CUSTOMER_TENANT && !existingUser.tenantProfile) {
+        await tx.tenantProfile.create({
+          data: {
+            userId,
+            isKycVerified: Boolean(isKycVerified),
+            kycStatus: isKycVerified ? "APPROVED" : "PENDING",
+          },
+        });
+      }
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: updateData,
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        role: true,
-        isActive: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+      if (isKycVerified !== undefined) {
+        await tx.ownerProfile.updateMany({
+          where: { userId },
+          data: { isKycVerified: Boolean(isKycVerified) },
+        });
+        await tx.tenantProfile.updateMany({
+          where: { userId },
+          data: {
+            isKycVerified: Boolean(isKycVerified),
+            kycStatus: Boolean(isKycVerified) ? "APPROVED" : "REJECTED",
+          },
+        });
+      }
+
+      return tx.user.update({
+        where: { id: userId },
+        data: updateData,
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          isActive: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
     });
 
-    // If account was activated, send login details email
-    if (isActive === true || isKycVerified === true) {
+    // Only dispatch approval email on inactive -> active transition
+    const wasNewlyActivated = isActive === true && existingUser.isActive === false;
+    if (wasNewlyActivated) {
       try {
         const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
         const loginUrl = `${appUrl}/login`;
@@ -149,6 +201,12 @@ export async function PATCH(req: NextRequest) {
         metadata: JSON.stringify(updateData),
       },
     });
+
+    await Promise.allSettled([
+      invalidateCachePrefix("admin:stats:"),
+      invalidateCachePrefix("owner:overview:"),
+      invalidateCachePrefix("properties:list:"),
+    ]);
 
     return NextResponse.json({ user: updated });
   } catch (error) {

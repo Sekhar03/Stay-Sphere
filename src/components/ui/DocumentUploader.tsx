@@ -16,7 +16,7 @@ interface DocumentUploaderProps {
   helperText?: string;
   value?: string;
   onChange: (url: string) => void;
-  purpose?: "KYC" | "PROPERTY_DOCUMENT" | "AGREEMENT" | "GENERAL";
+  purpose?: "KYC" | "PROPERTY_DOCUMENT" | "AGREEMENT" | "TICKET" | "GENERAL";
   accept?: string;
   required?: boolean;
 }

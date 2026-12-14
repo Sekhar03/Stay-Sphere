@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma, { isDatabaseConnectivityError } from "@/lib/db/prisma";
-import { loginSchema } from "@/lib/validators";
+import { loginSchema, buildPhoneCandidates } from "@/lib/validators";
 import { comparePassword, signToken, TOKEN_COOKIE_NAME } from "@/lib/auth/jwt";
 import { Role } from "@/lib/constants";
 import { enforceRateLimit } from "@/lib/rateLimit";
@@ -21,15 +21,14 @@ export async function POST(req: NextRequest) {
     const isPhone = !identifier.includes("@");
     const digits = identifier.replace(/\D/g, "");
 
+    const phoneCandidates = isPhone ? buildPhoneCandidates(identifier) : [];
+
     const user = await prisma.user.findFirst({
       where: isPhone
         ? {
             OR: [
-              { phone: identifier },
-              { phone: digits },
-              { phone: `+91${digits.slice(-10)}` },
-              { phone: digits.slice(-10) },
-              { email: `${digits}@staysphere.in` },
+              ...phoneCandidates.map((p) => ({ phone: p })),
+              ...(digits ? [{ email: `${digits}@staysphere.in` }] : []),
             ],
           }
         : { email: identifier.toLowerCase() },

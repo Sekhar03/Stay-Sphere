@@ -6,9 +6,14 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     services:
       postgres:
@@ -72,6 +77,8 @@ jobs:
   e2e:
     needs: test-and-build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     services:
       postgres:
