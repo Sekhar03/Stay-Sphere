@@ -190,13 +190,46 @@ export default function RegisterPropertyPage() {
       setError("Please enter the locality / neighborhood.");
       return;
     }
+    if (!city.trim() || city.trim().length < 2) {
+      setError("Please enter a valid city.");
+      return;
+    }
+    if (!state.trim() || state.trim().length < 2) {
+      setError("Please enter a valid state.");
+      return;
+    }
     if (!/^[1-9][0-9]{5}$/.test(pincode.trim())) {
       setError("Please enter a valid 6-digit Indian PIN code.");
+      return;
+    }
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180 ||
+      (latitude === 0 && longitude === 0)
+    ) {
+      setError("Please pinpoint a valid GPS location on the map.");
       return;
     }
     if (!rooms || rooms.length === 0) {
       setError("Please add at least 1 room with bed count and AC/room preferences.");
       return;
+    }
+    const seenRooms = new Set<string>();
+    for (const rm of rooms) {
+      const num = rm.roomNumber.trim().toLowerCase();
+      if (!num) {
+        setError("Every room must have a room number.");
+        return;
+      }
+      if (seenRooms.has(num)) {
+        setError(`Duplicate room number "${rm.roomNumber}" found.`);
+        return;
+      }
+      seenRooms.add(num);
     }
     if (imageUrls.length === 0) {
       setError("Please upload or add at least 1 property photo before submitting.");

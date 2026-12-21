@@ -481,16 +481,45 @@ function RegisterForm() {
     e.preventDefault();
     setError(null);
 
-    if (!propertyName.trim()) return setError("Rent home / PG name is required.");
-    if (!addressLine1.trim() || !locality.trim() || !city.trim()) {
-      return setError("Property address, locality, and city are required.");
+    if (propertyName.trim().length < 3) return setError("Rent home / PG name must be at least 3 characters.");
+    if (addressLine1.trim().length < 5) return setError("Street address must be at least 5 characters.");
+    if (locality.trim().length < 2 || city.trim().length < 2 || state.trim().length < 2) {
+      return setError("Property locality, city, and state are required.");
     }
-    if (!latitude || !longitude || isNaN(latitude) || isNaN(longitude)) {
+    if (!/^[1-9][0-9]{5}$/.test(pincode.trim())) {
+      return setError("Please enter a valid 6-digit Indian PIN code.");
+    }
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180 ||
+      (latitude === 0 && longitude === 0)
+    ) {
       return setError("Valid GPS map latitude and longitude coordinates are required.");
+    }
+    if (!Number.isFinite(startingRent) || Number(startingRent) <= 0) {
+      return setError("Starting monthly rent must be greater than 0.");
+    }
+    if (rooms.length > 0) {
+      const seenRooms = new Set<string>();
+      for (const rm of rooms) {
+        const num = rm.roomNumber.trim().toLowerCase();
+        if (!num) return setError("Every configured room must have a room number.");
+        if (seenRooms.has(num)) return setError(`Duplicate room number "${rm.roomNumber}" found.`);
+        seenRooms.add(num);
+      }
     }
     if (images.length === 0) {
       return setError("Please add at least 1 rent home photo.");
     }
+
+    const effectiveStartingRent =
+      rooms.length > 0
+        ? Math.min(Number(startingRent), ...rooms.map((r) => Number(r.monthlyRent) || Number(startingRent)))
+        : Number(startingRent);
 
     setLoading(true);
     try {
@@ -514,7 +543,7 @@ function RegisterForm() {
         propertyType,
         genderPreference,
         foodOption,
-        startingRent: Number(startingRent),
+        startingRent: effectiveStartingRent,
         securityDeposit: Number(securityDeposit),
         maintenanceCharges: Number(maintenanceCharges),
         electricityCharges,
@@ -525,7 +554,7 @@ function RegisterForm() {
         locality: locality.trim(),
         city: city.trim(),
         state: state.trim(),
-        pincode: pincode.trim() || "560034",
+        pincode: pincode.trim(),
         latitude: Number(latitude),
         longitude: Number(longitude),
         amenityIds: selectedAmenityIds,
