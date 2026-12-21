@@ -318,6 +318,9 @@ export default function MultiPropertyMap({
 
     let map: maplibregl.Map;
     try {
+      if (typeof window !== "undefined" && !maplibregl.getWorkerUrl()) {
+        maplibregl.setWorkerUrl(`${window.location.origin}/maplibre-gl-worker.mjs`);
+      }
       map = new maplibregl.Map({
         container: containerRef.current,
         style: primaryStyle,
