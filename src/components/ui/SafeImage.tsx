@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { ImageOff, RefreshCw } from "lucide-react";
 
 export interface VariantDetail {
@@ -70,19 +70,22 @@ export default function SafeImage({
   );
 
   const [currentSourceIndex, setCurrentSourceIndex] = useState(0);
-  const [hasRetried, setHasRetried] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
   const [hasFatalError, setHasFatalError] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   // Active image URL being rendered
   const activeSrc = variantSources[currentSourceIndex] || src || null;
 
   useEffect(() => {
     setCurrentSourceIndex(0);
-    setHasRetried(false);
-    setIsLoaded(false);
     setHasFatalError(!activeSrc);
-  }, [src, rawVariants]);
+    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      setIsLoaded(true);
+    } else {
+      setIsLoaded(false);
+    }
+  }, [src, rawVariants, activeSrc]);
 
   // Construct responsive srcSet if variants exist
   const srcSetString = useMemo(() => {
@@ -95,27 +98,19 @@ export default function SafeImage({
   }, [parsedVariants]);
 
   const handleError = () => {
-    // 1. Retry once on active source
-    if (!hasRetried) {
-      setHasRetried(true);
-      return;
-    }
-
-    // 2. Try the next smaller variant if available
+    // Try the next variant/fallback source immediately
     if (currentSourceIndex < variantSources.length - 1) {
-      setHasRetried(false);
       setCurrentSourceIndex((prev) => prev + 1);
       return;
     }
 
-    // 3. All variants exhausted: show neutral safe placeholder without breaking page layout
+    // All variants exhausted: show neutral safe placeholder without breaking page layout
     setHasFatalError(true);
   };
 
   const handleManualRetry = (e: React.MouseEvent) => {
     e.stopPropagation();
     setHasFatalError(false);
-    setHasRetried(false);
     setCurrentSourceIndex(0);
     setIsLoaded(false);
   };
@@ -172,6 +167,7 @@ export default function SafeImage({
 
       {/* 2. Responsive Real Image with Fade-in on load */}
       <img
+        ref={imgRef}
         src={activeSrc}
         srcSet={srcSetString}
         sizes={srcSetString ? sizes : undefined}
