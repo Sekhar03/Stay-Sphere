@@ -218,22 +218,32 @@ export default function LocationPickerMap({
     }
     setLocating(true);
     setStatusMsg(null);
+
+    const onSuccess = (pos: GeolocationPosition) => {
+      const nextLat = Number(pos.coords.latitude.toFixed(6));
+      const nextLng = Number(pos.coords.longitude.toFixed(6));
+      markerRef.current?.setLngLat([nextLng, nextLat]);
+      mapRef.current?.flyTo({ center: [nextLng, nextLat], zoom: 16, duration: 500 });
+      onChange(nextLat, nextLng);
+      setStatusMsg(`GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
+      reverseGeocode(nextLat, nextLng);
+      setLocating(false);
+    };
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const nextLat = Number(pos.coords.latitude.toFixed(6));
-        const nextLng = Number(pos.coords.longitude.toFixed(6));
-        markerRef.current?.setLngLat([nextLng, nextLat]);
-        mapRef.current?.flyTo({ center: [nextLng, nextLat], zoom: 16, duration: 500 });
-        onChange(nextLat, nextLng);
-        setStatusMsg(`GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
-        reverseGeocode(nextLat, nextLng);
-        setLocating(false);
-      },
+      onSuccess,
       () => {
-        setLocating(false);
-        setStatusMsg("Location permission denied. Click on the map to set your pin.");
+        // Fallback to standard-accuracy network/Wi-Fi location if high-accuracy GPS times out on desktop
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          () => {
+            setLocating(false);
+            setStatusMsg("Location permission denied. Click on the map to set your pin.");
+          },
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, timeout: 7000, maximumAge: 30000 }
     );
   };
 

@@ -227,25 +227,57 @@ function RegisterForm() {
     }
   };
 
-  // Detect current GPS location
+  // Detect current GPS location & auto-fill empty address fields
   const handleDetectCurrentLocation = () => {
     if (!navigator.geolocation) {
       alert("Geolocation is not supported by your browser.");
       return;
     }
     setDetectingLocation(true);
+
+    const onSuccess = async (pos: GeolocationPosition) => {
+      const nextLat = Number(pos.coords.latitude.toFixed(6));
+      const nextLng = Number(pos.coords.longitude.toFixed(6));
+      setLatitude(nextLat);
+      setLongitude(nextLng);
+      try {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${nextLat}&lon=${nextLng}&addressdetails=1`,
+          { headers: { Accept: "application/json" } }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const a = data?.address || {};
+          const street = [a.house_number, a.road].filter(Boolean).join(" ");
+          if (!addressLine1.trim() && street) setAddressLine1(street);
+          const loc = a.suburb || a.neighbourhood || a.residential || a.village;
+          if (!locality.trim() && loc) setLocality(loc);
+          const detectedCity = a.city || a.town || a.state_district;
+          if (detectedCity) setCity(detectedCity);
+          if (a.state) setState(a.state);
+          if (!pincode.trim() && a.postcode) setPincode(a.postcode);
+        }
+      } catch {
+        // Non-blocking reverse geocode
+      } finally {
+        setDetectingLocation(false);
+      }
+    };
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLatitude(Number(pos.coords.latitude.toFixed(6)));
-        setLongitude(Number(pos.coords.longitude.toFixed(6)));
-        setDetectingLocation(false);
+      onSuccess,
+      () => {
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          (err) => {
+            console.warn("Geolocation error:", err);
+            setDetectingLocation(false);
+            alert("Could not access your location. Please check browser permissions or click on the map to set your pin.");
+          },
+          { timeout: 10000, enableHighAccuracy: false, maximumAge: 60000 }
+        );
       },
-      (err) => {
-        console.warn("Geolocation error:", err);
-        setDetectingLocation(false);
-        alert("Could not access your location. Please check browser permissions or set coordinates manually.");
-      },
-      { timeout: 10000, enableHighAccuracy: true }
+      { timeout: 7000, enableHighAccuracy: true, maximumAge: 30000 }
     );
   };
 

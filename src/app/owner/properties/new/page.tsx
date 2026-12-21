@@ -64,6 +64,60 @@ export default function RegisterPropertyPage() {
   const [pincode, setPincode] = useState("");
   const [latitude, setLatitude] = useState(12.9352);
   const [longitude, setLongitude] = useState(77.6245);
+  const [detectingLocation, setDetectingLocation] = useState(false);
+
+  const handleDetectCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      setError("Geolocation is not supported by your browser.");
+      return;
+    }
+    setDetectingLocation(true);
+    setError(null);
+
+    const onSuccess = async (pos: GeolocationPosition) => {
+      const nextLat = Number(pos.coords.latitude.toFixed(6));
+      const nextLng = Number(pos.coords.longitude.toFixed(6));
+      setLatitude(nextLat);
+      setLongitude(nextLng);
+      try {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${nextLat}&lon=${nextLng}&addressdetails=1`,
+          { headers: { Accept: "application/json" } }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const a = data?.address || {};
+          const street = [a.house_number, a.road].filter(Boolean).join(" ");
+          if (!addressLine1.trim() && street) setAddressLine1(street);
+          const loc = a.suburb || a.neighbourhood || a.residential || a.village;
+          if (!locality.trim() && loc) setLocality(loc);
+          const detectedCity = a.city || a.town || a.state_district;
+          if (detectedCity) setCity(detectedCity);
+          if (a.state) setState(a.state);
+          if (!pincode.trim() && a.postcode) setPincode(a.postcode);
+        }
+      } catch {
+        // Non-blocking reverse geocode
+      } finally {
+        setDetectingLocation(false);
+      }
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      onSuccess,
+      () => {
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          () => {
+            setDetectingLocation(false);
+            setError("Could not detect your location. Please allow location permission or click on the map to set your pin.");
+          },
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 7000, maximumAge: 30000 }
+    );
+  };
 
   // Amenities catalog & selected IDs
   const [amenities, setAmenities] = useState<any[]>([]);
@@ -522,10 +576,30 @@ export default function RegisterPropertyPage() {
 
               {/* 2. Exact Map Location & Address */}
               <div className="space-y-4">
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 pb-2 border-b border-slate-100">
-                  <MapPin className="w-4 h-4 text-emerald-600" />
-                  2. Exact Map Location & Address (Pinpoint)
-                </h3>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-emerald-600" />
+                    2. Exact Map Location &amp; Address (Pinpoint)
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={handleDetectCurrentLocation}
+                    disabled={detectingLocation}
+                    className="self-start sm:self-auto px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {detectingLocation ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Detecting GPS...</span>
+                      </>
+                    ) : (
+                      <>
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>Detect Current Location</span>
+                      </>
+                    )}
+                  </button>
+                </div>
 
                 <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-blue-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <span className="font-medium">Quick City Preset (Auto-sets coordinates & state):</span>
