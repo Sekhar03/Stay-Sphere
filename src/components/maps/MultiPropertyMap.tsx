@@ -54,16 +54,27 @@ interface MultiPropertyMapProps {
 
 const OPENFREEMAP_VECTOR_STYLE = "https://tiles.openfreemap.org/styles/bright";
 
-const INLINE_FALLBACK_STYLE: maplibregl.StyleSpecification = {
+const RASTER_FALLBACK_STYLE: maplibregl.StyleSpecification = {
   version: 8,
-  sources: {},
+  sources: {
+    "carto-voyager": {
+      type: "raster",
+      tiles: [
+        "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+        "https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+        "https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+      ],
+      tileSize: 256,
+      attribution: "© OpenStreetMap contributors © CARTO",
+    },
+  },
   layers: [
     {
-      id: "background",
-      type: "background",
-      paint: {
-        "background-color": "#f1f5f9",
-      },
+      id: "carto-voyager-layer",
+      type: "raster",
+      source: "carto-voyager",
+      minzoom: 0,
+      maxzoom: 20,
     },
   ],
 };
@@ -355,16 +366,19 @@ export default function MultiPropertyMap({
       "bottom-right"
     );
 
+    let primaryStyleLoaded = false;
     let switchedToFallbackStyle = false;
     map.on("style.load", () => {
+      primaryStyleLoaded = true;
       syncOverlayLayers(map);
     });
 
     map.on("error", () => {
-      if (switchedToFallbackStyle) return;
+      // Only swap to raster fallback if the primary vector style itself failed to load
+      if (primaryStyleLoaded || switchedToFallbackStyle) return;
       switchedToFallbackStyle = true;
       try {
-        map.setStyle(INLINE_FALLBACK_STYLE);
+        map.setStyle(RASTER_FALLBACK_STYLE);
       } catch {
         // Keep markers visible even if style swap throws during unmount
       }
