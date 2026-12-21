@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import net from "node:net";
 import prisma, { getDbFailoverStatus, probeDatabase } from "@/lib/db/prisma";
+import { isEc2RemoteConfigured } from "@/lib/media/storage";
 import { requireAuth } from "@/lib/auth/rbac";
 import { Role } from "@/lib/constants";
 import { getRedis } from "@/lib/cache/redisCache";
@@ -354,6 +355,48 @@ export async function GET() {
   }
 
   // ─── Assemble nodes ─────────────────────────────────────────────────────────
+  // ─── 7. Amazon EC2 Media & Document Storage Probe ────────────────────────
+  const ec2Configured = isEc2RemoteConfigured();
+  let ec2Status: NodeHealthStatus = ec2Configured ? "HEALTHY" : "NOT_CONFIGURED";
+  let ec2LatencyMs: number | undefined;
+  let ec2Detail = "EC2_STORAGE_URL / EC2_STORAGE_TOKEN not configured (using local/DB fallback).";
+  let ec2Rca: string | undefined;
+  let ec2Recovery: string | undefined;
+  let readyMediaCount = 0;
+
+  try {
+    readyMediaCount = await prisma.media.count({ where: { status: "READY", deletedAt: null } });
+  } catch {
+    readyMediaCount = 0;
+  }
+
+  if (ec2Configured) {
+    const ec2Start = Date.now();
+    try {
+      const baseUrl = process.env.EC2_STORAGE_URL!.trim().replace(/\/$/, "");
+      const res = await fetch(`${baseUrl}/health`, {
+        signal: AbortSignal.timeout(3000),
+        cache: "no-store",
+      });
+      ec2LatencyMs = Date.now() - ec2Start;
+      if (!res.ok) {
+        ec2Status = "DOWN";
+        ec2Detail = `EC2 Media Server returned HTTP ${res.status}`;
+        ec2Rca = "staysphere-media.service may be stopped or returning an error.";
+        ec2Recovery = "SSH to EC2 and run `sudo systemctl restart staysphere-media`.";
+      } else {
+        ec2Status = ec2LatencyMs > 1200 ? "DEGRADED" : "HEALTHY";
+        ec2Detail = `EC2 EBS storage active (${readyMediaCount} READY assets, ${ec2LatencyMs}ms)`;
+      }
+    } catch (err: any) {
+      ec2LatencyMs = Date.now() - ec2Start;
+      ec2Status = "DOWN";
+      ec2Detail = `EC2 Media Server unreachable: ${err?.message || "timeout"}`;
+      ec2Rca = "EC2 instance stopped, port 4000 blocked, or staysphere-media.service down.";
+      ec2Recovery = "Check EC2 instance status and `sudo journalctl -u staysphere-media -n 30`.";
+    }
+  }
+
   const nodes: ServiceNodeHealth[] = [
     {
       id: "edge-ui",
@@ -486,6 +529,21 @@ export async function GET() {
         circuit: mailerCircuitBreaker.state,
         failed24h: failedEmails24h,
         ...(typeof mailerLatencyMs === "number" ? { latencyMs: mailerLatencyMs } : {}),
+      },
+    },
+    {
+      id: "ec2_media",
+      label: "EC2 Media Storage",
+      layer: "DATA",
+      status: ec2Status,
+      configured: ec2Configured,
+      latencyMs: ec2LatencyMs,
+      detail: ec2Detail,
+      rcaHint: ec2Rca,
+      recoveryAction: ec2Recovery,
+      metrics: {
+        readyMediaAssets: readyMediaCount,
+        ...(typeof ec2LatencyMs === "number" ? { latencyMs: ec2LatencyMs } : {}),
       },
     },
   ];
