@@ -42,6 +42,7 @@ import {
   Menu,
   Snowflake,
   Edit3,
+  MapPin,
 } from "lucide-react";
 import { STAFF_ROLE_PERMISSIONS, StaffRole } from "@/lib/constants";
 import UpiCheckoutButton from "@/components/booking/RazorpayCheckoutButton";
@@ -1294,6 +1295,13 @@ export default function OwnerDashboardPage() {
                             {p.isPublished && p.verificationStatus === "APPROVED"
                               ? "Public Page"
                               : "Preview (Not Public)"}
+                          </Link>
+                          <Link
+                            href={`/owner/properties/${p.id}/edit`}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                          >
+                            <MapPin className="w-3 h-3" />
+                            Map &amp; Photos
                           </Link>
                           <button
                             type="button"

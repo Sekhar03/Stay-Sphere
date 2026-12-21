@@ -335,6 +335,21 @@ export const updatePropertySchema = z.object({
   securityDeposit: z.number().nonnegative().optional(),
   maintenanceCharges: z.number().nonnegative().optional(),
   electricityCharges: z.string().optional(),
+  address: z
+    .object({
+      addressLine1: z.string().min(5),
+      addressLine2: z.string().optional(),
+      landmark: z.string().optional(),
+      locality: z.string().min(2),
+      area: z.string().optional(),
+      city: z.string().min(2),
+      state: z.string().min(2),
+      pincode: z.string().regex(/^[1-9][0-9]{5}$/, "Enter a valid 6-digit Indian PIN code"),
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      googlePlaceId: z.string().optional(),
+    })
+    .optional(),
   amenityIds: z.array(z.string()).optional(),
   images: z.array(safeUrlSchema).min(1, "At least 1 property photo is required").optional(),
   resubmit: z.boolean().optional(),

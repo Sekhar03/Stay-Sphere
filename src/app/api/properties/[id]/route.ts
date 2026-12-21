@@ -234,6 +234,39 @@ export async function PATCH(
         },
       });
 
+      if (data.address !== undefined) {
+        await tx.propertyAddress.upsert({
+          where: { propertyId: id },
+          update: {
+            addressLine1: data.address.addressLine1,
+            addressLine2: data.address.addressLine2 ?? null,
+            landmark: data.address.landmark ?? null,
+            locality: data.address.locality,
+            area: data.address.area || data.address.locality,
+            city: data.address.city,
+            state: data.address.state,
+            pincode: data.address.pincode,
+            latitude: data.address.latitude,
+            longitude: data.address.longitude,
+            ...(data.address.googlePlaceId !== undefined ? { googlePlaceId: data.address.googlePlaceId } : {}),
+          },
+          create: {
+            propertyId: id,
+            addressLine1: data.address.addressLine1,
+            addressLine2: data.address.addressLine2 ?? null,
+            landmark: data.address.landmark ?? null,
+            locality: data.address.locality,
+            area: data.address.area || data.address.locality,
+            city: data.address.city,
+            state: data.address.state,
+            pincode: data.address.pincode,
+            latitude: data.address.latitude,
+            longitude: data.address.longitude,
+            googlePlaceId: data.address.googlePlaceId ?? null,
+          },
+        });
+      }
+
       if (data.images !== undefined) {
         await tx.propertyMedia.deleteMany({ where: { propertyId: id } });
         await tx.propertyMedia.createMany({
