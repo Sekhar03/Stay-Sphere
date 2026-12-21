@@ -147,9 +147,10 @@ export async function POST(req: NextRequest) {
     const ext = extMap[mimeType] || "bin";
 
     const userId = session?.userId || "anonymous";
-    const storageKey = `uploads/documents/${userId}/${mediaId}-${hash.slice(0, 8)}.${ext}`;
-
-    const isPublicPurpose = purpose === "PROPERTY_PHOTO" || purpose === "PANORAMA";
+    const isPublicPurpose = purpose === "PROPERTY_PHOTO" || purpose === "PANORAMA" || purpose === "PROFILE";
+    const storageKey = isPublicPurpose
+      ? `public/uploads/${userId}/${mediaId}-${hash.slice(0, 8)}.${ext}`
+      : `uploads/documents/${userId}/${mediaId}-${hash.slice(0, 8)}.${ext}`;
     const ec2Active = isEc2RemoteConfigured() || Boolean(process.env.MEDIA_STORAGE_DIR?.trim());
 
     let finalUrl = `/api/media/file/${mediaId}`;

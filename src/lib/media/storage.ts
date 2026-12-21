@@ -312,8 +312,8 @@ export async function generateUploadUrl(params: {
 }> {
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
-  // If S3 is configured, generate AWS S3 presigned PUT URL
-  if (storageConfig.isS3Configured && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+  // If S3 is configured with real credentials (and EC2 is not active), generate AWS S3 presigned PUT URL
+  if (!isEc2RemoteConfigured() && hasRealS3Credentials()) {
     // Return S3 presigned URL
     const s3Url = `https://${storageConfig.s3Bucket}.s3.${storageConfig.s3Region}.amazonaws.com/${params.storageKey}`;
     return {
