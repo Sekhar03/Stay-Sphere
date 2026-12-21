@@ -8,6 +8,18 @@
     {
       "path": "/api/cron/expire-holds",
       "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/cron/db-sync",
+      "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/cron/dispatch-outbox",
+      "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/cron/media-cleanup",
+      "schedule": "0 6 * * *"
     }
   ]
 }

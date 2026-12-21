@@ -1,15 +1,46 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse } from "next/server";
 import { getDbFailoverStatus, probeDatabase } from "@/lib/db/prisma";
+import { isEc2RemoteConfigured } from "@/lib/media/storage";
 import { getRedis } from "@/lib/cache/redisCache";
 import { rentReminderQueue } from "@/lib/queue/rentQueue";
+
+async function probeEc2Storage(): Promise<{
+  configured: boolean;
+  healthy: boolean;
+  latencyMs: number | null;
+}> {
+  if (!isEc2RemoteConfigured()) {
+    return { configured: false, healthy: true, latencyMs: null };
+  }
+  const baseUrl = process.env.EC2_STORAGE_URL!.trim().replace(/\/$/, "");
+  const start = Date.now();
+  try {
+    const res = await fetch(`${baseUrl}/health`, {
+      signal: AbortSignal.timeout(3000),
+      cache: "no-store",
+    });
+    return {
+      configured: true,
+      healthy: res.ok,
+      latencyMs: Date.now() - start,
+    };
+  } catch {
+    return {
+      configured: true,
+      healthy: false,
+      latencyMs: Date.now() - start,
+    };
+  }
+}
 
 export async function GET() {
   const isProd = process.env.NODE_ENV === "production";
   try {
-    const [primaryProbe, secondaryProbe] = await Promise.all([
+    const [primaryProbe, secondaryProbe, ec2Probe] = await Promise.all([
       probeDatabase("primary"),
       probeDatabase("secondary"),
+      probeEc2Storage(),
     ]);
     const failover = getDbFailoverStatus();
     const anyDbHealthy = primaryProbe.healthy || secondaryProbe.healthy;
@@ -80,6 +111,7 @@ export async function GET() {
         failedOverAt: failover.failedOverAt,
       },
       redis: redisStatus,
+      ec2Storage: ec2Probe,
       rentQueue: rentReminderQueue ? "ENABLED" : "IN_MEMORY_FALLBACK",
       ...(isProd
         ? {}
