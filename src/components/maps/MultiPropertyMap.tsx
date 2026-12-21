@@ -52,32 +52,8 @@ interface MultiPropertyMapProps {
   heightClass?: string;
 }
 
-const OPENFREEMAP_VECTOR_STYLE = "https://tiles.openfreemap.org/styles/bright";
-
-const RASTER_FALLBACK_STYLE: maplibregl.StyleSpecification = {
-  version: 8,
-  sources: {
-    "carto-voyager": {
-      type: "raster",
-      tiles: [
-        "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-        "https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-        "https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-      ],
-      tileSize: 256,
-      attribution: "© OpenStreetMap contributors © CARTO",
-    },
-  },
-  layers: [
-    {
-      id: "carto-voyager-layer",
-      type: "raster",
-      source: "carto-voyager",
-      minzoom: 0,
-      maxzoom: 20,
-    },
-  ],
-};
+const OPENFREEMAP_VECTOR_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+const OPENFREEMAP_VECTOR_FALLBACK_STYLE = "https://tiles.openfreemap.org/styles/bright";
 
 function hasValidCoords(
   lat?: number | null,
@@ -373,12 +349,13 @@ export default function MultiPropertyMap({
       syncOverlayLayers(map);
     });
 
-    map.on("error", () => {
-      // Only swap to raster fallback if the primary vector style itself failed to load
-      if (primaryStyleLoaded || switchedToFallbackStyle) return;
+    map.on("error", (ev: any) => {
+      // Ignore transient tile/source aborts during pan/zoom; only swap vector style if the style JSON itself fails
+      const isStyleLoadFailure = !primaryStyleLoaded && !ev?.sourceId && !ev?.tile;
+      if (!isStyleLoadFailure || switchedToFallbackStyle) return;
       switchedToFallbackStyle = true;
       try {
-        map.setStyle(RASTER_FALLBACK_STYLE);
+        map.setStyle(OPENFREEMAP_VECTOR_FALLBACK_STYLE);
       } catch {
         // Keep markers visible even if style swap throws during unmount
       }
