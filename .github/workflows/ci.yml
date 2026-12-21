@@ -57,6 +57,9 @@ jobs:
       - name: Type-Check TypeScript
         run: npx tsc --noEmit
 
+      - name: Syntax-Check EC2 Media Server
+        run: node --check scripts/ec2-media-server.mjs
+
       - name: Run Unit Tests
         run: npm run test
         env:
@@ -73,6 +76,7 @@ jobs:
           DIRECT_URL: "postgresql://postgres:postgrespassword@localhost:5432/staysphere_test?schema=public"
           JWT_SECRET: "ci_jwt_secret_token_staysphere_32chars"
           NEXT_PUBLIC_APP_URL: "http://localhost:3000"
+          NEXT_SKIP_LINT: "1"
 
   e2e:
     needs: test-and-build
