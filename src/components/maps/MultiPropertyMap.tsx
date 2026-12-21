@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import * as maplibregl from "maplibre-gl";
+import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   MapPin,
@@ -318,9 +318,6 @@ export default function MultiPropertyMap({
 
     let map: maplibregl.Map;
     try {
-      if (typeof window !== "undefined" && !maplibregl.getWorkerUrl()) {
-        maplibregl.setWorkerUrl(`${window.location.origin}/maplibre-gl-worker.mjs`);
-      }
       map = new maplibregl.Map({
         container: containerRef.current,
         style: primaryStyle,
