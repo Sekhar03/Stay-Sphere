@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import {
   Building,
   MapPin,
@@ -22,6 +23,15 @@ import {
 } from "lucide-react";
 import MediaUploader from "@/components/media/MediaUploader";
 import { RoomBuilderSection, RoomConfigItem } from "@/components/property/RoomBuilderSection";
+
+const LocationPickerMap = dynamic(() => import("@/components/maps/LocationPickerMap"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-[260px] rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-xs text-slate-500">
+      Loading interactive map picker...
+    </div>
+  ),
+});
 
 export default function RegisterPropertyPage() {
   const router = useRouter();
@@ -132,7 +142,12 @@ export default function RegisterPropertyPage() {
   // Quick City Coordinate presets
   const handleCityPreset = (selectedCity: string) => {
     setCity(selectedCity);
-    if (selectedCity === "Bangalore") {
+    if (selectedCity === "Bhubaneswar") {
+      setLatitude(20.2961);
+      setLongitude(85.8245);
+      setState("Odisha");
+      setPincode("751024");
+    } else if (selectedCity === "Bangalore") {
       setLatitude(12.9352);
       setLongitude(77.6245);
       setState("Karnataka");
@@ -479,10 +494,10 @@ export default function RegisterPropertyPage() {
                   2. Exact Map Location & Address (Pinpoint)
                 </h3>
 
-                <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-blue-900 flex items-center justify-between">
+                <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-blue-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <span className="font-medium">Quick City Preset (Auto-sets coordinates & state):</span>
                   <div className="flex flex-wrap gap-1.5">
-                    {["Bangalore", "Pune", "Hyderabad", "Gurgaon", "Mumbai"].map((c) => (
+                    {["Bhubaneswar", "Bangalore", "Pune", "Hyderabad", "Gurgaon", "Mumbai"].map((c) => (
                       <button
                         key={c}
                         type="button"
@@ -591,6 +606,23 @@ export default function RegisterPropertyPage() {
                     />
                   </div>
                 </div>
+
+                {/* Interactive Map Pin Picker */}
+                <LocationPickerMap
+                  latitude={Number(latitude)}
+                  longitude={Number(longitude)}
+                  onChange={(lat, lng) => {
+                    setLatitude(lat);
+                    setLongitude(lng);
+                  }}
+                  onAddressSuggest={(addr) => {
+                    if (!addressLine1.trim() && addr.addressLine1) setAddressLine1(addr.addressLine1);
+                    if (!locality.trim() && addr.locality) setLocality(addr.locality);
+                    if (addr.city) setCity(addr.city);
+                    if (addr.state) setState(addr.state);
+                    if (!pincode.trim() && addr.pincode) setPincode(addr.pincode);
+                  }}
+                />
               </div>
 
               {/* 3. Pricing, Food Menu & Charges */}

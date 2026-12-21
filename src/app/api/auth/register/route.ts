@@ -146,8 +146,8 @@ export async function POST(req: NextRequest) {
                 city: validatedData.city?.trim() || "Bangalore",
                 state: validatedData.state?.trim() || "Karnataka",
                 pincode: validatedData.pincode?.trim() || "560034",
-                latitude: validatedData.latitude || 12.9352,
-                longitude: validatedData.longitude || 77.6245,
+                latitude: typeof validatedData.latitude === "number" ? validatedData.latitude : 12.9352,
+                longitude: typeof validatedData.longitude === "number" ? validatedData.longitude : 77.6245,
               },
             },
             media: {

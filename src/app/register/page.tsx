@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import {
   Building2,
@@ -43,6 +44,15 @@ import {
 import MediaUploader, { UploadedMediaItem } from "@/components/media/MediaUploader";
 import DocumentUploader from "@/components/ui/DocumentUploader";
 import { RoomBuilderSection, RoomConfigItem } from "@/components/property/RoomBuilderSection";
+
+const LocationPickerMap = dynamic(() => import("@/components/maps/LocationPickerMap"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-[260px] rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-xs text-slate-500">
+      Loading interactive map picker...
+    </div>
+  ),
+});
 import { validateGovernmentIdNumber } from "@/lib/validators";
 
 const INDIAN_STATES = [
@@ -184,7 +194,12 @@ function RegisterForm() {
   // Quick City Coordinate presets for Owner signup map pin
   const handleCityPreset = (selectedCity: string) => {
     setCity(selectedCity);
-    if (selectedCity === "Bangalore") {
+    if (selectedCity === "Bhubaneswar") {
+      setLatitude(20.2961);
+      setLongitude(85.8245);
+      setState("Odisha");
+      setPincode("751024");
+    } else if (selectedCity === "Bangalore") {
       setLatitude(12.9352);
       setLongitude(77.6245);
       setState("Karnataka");
@@ -1781,7 +1796,7 @@ function RegisterForm() {
               {/* Quick City Presets */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-semibold text-slate-600 mr-1">Quick City Coordinates:</span>
-                {["Bangalore", "Pune", "Hyderabad", "Gurgaon", "Mumbai"].map((c) => (
+                {["Bhubaneswar", "Bangalore", "Pune", "Hyderabad", "Gurgaon", "Mumbai"].map((c) => (
                   <button
                     key={c}
                     type="button"
@@ -1827,37 +1842,22 @@ function RegisterForm() {
                 </div>
               </div>
 
-              {/* Live Interactive Google Map Preview */}
-              <div className="rounded-xl overflow-hidden border border-slate-200 bg-white shadow-xs">
-                <div className="p-2.5 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-slate-700 flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-blue-600" />
-                    Live Google Map Preview: {locality || addressLine1 || "Selected PG Location"}, {city}
-                  </span>
-                  <a
-                    href={`https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-bold text-blue-600 hover:underline flex items-center gap-1"
-                  >
-                    Open in Maps ↗
-                  </a>
-                </div>
-                <div className="relative w-full h-[220px] bg-slate-100">
-                  <iframe
-                    title="Exact PG Location"
-                    width="100%"
-                    height="100%"
-                    style={{ border: 0 }}
-                    loading="lazy"
-                    allowFullScreen
-                    src={`https://maps.google.com/maps?q=${latitude},${longitude}&hl=en;z=15&output=embed`}
-                  />
-                </div>
-                <div className="p-2 bg-slate-50 text-[10px] text-slate-500 text-center border-t border-slate-200">
-                  Exact GPS Pinpoint: {Number(latitude).toFixed(6)}, {Number(longitude).toFixed(6)} · Ready for Tenant Route &amp; Distance Matrix
-                </div>
-              </div>
+              {/* Live Interactive Map Pin Picker (Vector Map) */}
+              <LocationPickerMap
+                latitude={Number(latitude)}
+                longitude={Number(longitude)}
+                onChange={(lat, lng) => {
+                  setLatitude(lat);
+                  setLongitude(lng);
+                }}
+                onAddressSuggest={(addr) => {
+                  if (!addressLine1.trim() && addr.addressLine1) setAddressLine1(addr.addressLine1);
+                  if (!locality.trim() && addr.locality) setLocality(addr.locality);
+                  if (addr.city) setCity(addr.city);
+                  if (addr.state) setState(addr.state);
+                  if (!pincode.trim() && addr.pincode) setPincode(addr.pincode);
+                }}
+              />
             </div>
           </div>
 
