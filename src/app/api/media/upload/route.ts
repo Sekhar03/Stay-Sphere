@@ -2,6 +2,8 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/jwt";
 import { saveFileBuffer, isReadOnlyFilesystemError, isEc2RemoteConfigured } from "@/lib/media/storage";
+import { processServerImage } from "@/lib/media/serverCompressor";
+import type { MediaKind } from "@/lib/media/compress";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import prisma from "@/lib/db/prisma";
 import crypto from "crypto";
@@ -155,11 +157,52 @@ export async function POST(req: NextRequest) {
 
     let finalUrl = `/api/media/file/${mediaId}`;
     let storedInDbInline = false;
+    let generatedBlurData: string | undefined;
+    let generatedWidth: number | undefined;
+    let generatedHeight: number | undefined;
+    let variantsMeta: Record<string, any> | undefined;
 
     try {
       const saved = await saveFileBuffer(storageKey, buffer, mimeType);
       // For private documents stored on EC2/EBS, always serve via authenticated /api/media/file/[id]
       finalUrl = isPublicPurpose || !ec2Active ? saved.url : `/api/media/file/${mediaId}`;
+
+      // Opportunistically generate responsive WebP variants + blurData for real image uploads
+      if (mimeType.startsWith("image/")) {
+        try {
+          const kindMap: Record<string, MediaKind> = {
+            PROPERTY_PHOTO: "PHOTO",
+            PANORAMA: "PANORAMA",
+            PROFILE: "PROFILE",
+            KYC: "KYC",
+            TICKET: "TICKET",
+          };
+          const processed = await processServerImage(buffer, kindMap[purpose] || "PHOTO");
+          generatedBlurData = processed.blurData;
+          generatedWidth = processed.width;
+          generatedHeight = processed.height;
+          variantsMeta = {};
+
+          const baseKeyPrefix = storageKey.replace(/\.[^/.]+$/, "");
+          for (const [vName, vData] of Object.entries(processed.variants)) {
+            const vKey = `${baseKeyPrefix}-${vName}.webp`;
+            const vSaved = await saveFileBuffer(vKey, vData.buffer, vData.contentType);
+            variantsMeta[vName] = {
+              key: vSaved.key,
+              url: isPublicPurpose || !ec2Active ? vSaved.url : `/api/media/file/${mediaId}?variant=${encodeURIComponent(vName)}`,
+              width: vData.width,
+              height: vData.height,
+              bytes: vData.bytes,
+            };
+          }
+          if (variantsMeta.medium?.url && isPublicPurpose) {
+            finalUrl = variantsMeta.medium.url;
+          }
+        } catch {
+          // Non-fatal: keep the validated original image if Sharp cannot decode synthetic/HEIC bytes
+          variantsMeta = undefined;
+        }
+      }
     } catch (storageErr) {
       if (!isReadOnlyFilesystemError(storageErr) && !process.env.VERCEL) {
         throw storageErr;
@@ -168,7 +211,7 @@ export async function POST(req: NextRequest) {
       storedInDbInline = true;
     }
 
-    const inlinePayload = storedInDbInline
+    const serializedVariants = storedInDbInline
       ? JSON.stringify({
           inlineFile: {
             mimeType,
@@ -176,6 +219,8 @@ export async function POST(req: NextRequest) {
             base64: buffer.toString("base64"),
           },
         })
+      : variantsMeta
+      ? JSON.stringify(variantsMeta)
       : undefined;
 
     if (session?.userId || storedInDbInline || ec2Active) {
@@ -185,12 +230,15 @@ export async function POST(req: NextRequest) {
             id: mediaId,
             ownerUserId: session?.userId || "anonymous",
             purpose,
-            visibility: purpose === "PROPERTY_PHOTO" || purpose === "PANORAMA" ? "PUBLIC" : "PRIVATE",
+            visibility: isPublicPurpose ? "PUBLIC" : "PRIVATE",
             status: "READY",
             sha256: hash,
             storageKey,
             url: finalUrl,
-            ...(inlinePayload ? { variants: inlinePayload } : {}),
+            ...(serializedVariants ? { variants: serializedVariants } : {}),
+            ...(generatedBlurData ? { blurData: generatedBlurData } : {}),
+            ...(generatedWidth ? { width: generatedWidth } : {}),
+            ...(generatedHeight ? { height: generatedHeight } : {}),
             bytes: buffer.length,
           },
         });
@@ -209,6 +257,8 @@ export async function POST(req: NextRequest) {
       filename: file.name,
       size: file.size,
       mimeType,
+      ...(variantsMeta ? { variants: variantsMeta } : {}),
+      ...(generatedBlurData ? { blurData: generatedBlurData } : {}),
     });
   } catch (error: any) {
     console.error("Document upload failed:", error);
