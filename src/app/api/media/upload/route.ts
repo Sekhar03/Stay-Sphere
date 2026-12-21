@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/jwt";
-import { saveFileBuffer, isReadOnlyFilesystemError } from "@/lib/media/storage";
+import { saveFileBuffer, isReadOnlyFilesystemError, isEc2RemoteConfigured } from "@/lib/media/storage";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import prisma from "@/lib/db/prisma";
 import crypto from "crypto";
@@ -149,17 +149,21 @@ export async function POST(req: NextRequest) {
     const userId = session?.userId || "anonymous";
     const storageKey = `uploads/documents/${userId}/${mediaId}-${hash.slice(0, 8)}.${ext}`;
 
+    const isPublicPurpose = purpose === "PROPERTY_PHOTO" || purpose === "PANORAMA";
+    const ec2Active = isEc2RemoteConfigured() || Boolean(process.env.MEDIA_STORAGE_DIR?.trim());
+
     let finalUrl = `/api/media/file/${mediaId}`;
     let storedInDbInline = false;
 
     try {
       const saved = await saveFileBuffer(storageKey, buffer, mimeType);
-      finalUrl = saved.url;
+      // For private documents stored on EC2/EBS, always serve via authenticated /api/media/file/[id]
+      finalUrl = isPublicPurpose || !ec2Active ? saved.url : `/api/media/file/${mediaId}`;
     } catch (storageErr) {
       if (!isReadOnlyFilesystemError(storageErr) && !process.env.VERCEL) {
         throw storageErr;
       }
-      // Read-only serverless deployment (e.g. Vercel without Blob/S3) — store in Media DB row
+      // Read-only serverless deployment (e.g. Vercel without Blob/EC2) — store in Media DB row
       storedInDbInline = true;
     }
 
@@ -173,7 +177,7 @@ export async function POST(req: NextRequest) {
         })
       : undefined;
 
-    if (session?.userId || storedInDbInline) {
+    if (session?.userId || storedInDbInline || ec2Active) {
       try {
         await prisma.media.create({
           data: {

@@ -2,8 +2,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import L from "leaflet";
-import "leaflet/dist/leaflet.css";
+import * as maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
 import {
   MapPin,
   LocateFixed,
@@ -52,6 +52,22 @@ interface MultiPropertyMapProps {
   heightClass?: string;
 }
 
+const OPENFREEMAP_VECTOR_STYLE = "https://tiles.openfreemap.org/styles/bright";
+
+const INLINE_FALLBACK_STYLE: maplibregl.StyleSpecification = {
+  version: 8,
+  sources: {},
+  layers: [
+    {
+      id: "background",
+      type: "background",
+      paint: {
+        "background-color": "#f1f5f9",
+      },
+    },
+  ],
+};
+
 function hasValidCoords(
   lat?: number | null,
   lng?: number | null
@@ -65,7 +81,65 @@ function hasValidCoords(
   );
 }
 
-function createPriceIcon(price: number, isSelected: boolean): L.DivIcon {
+function buildCircleFeatureCollection(
+  lng: number,
+  lat: number,
+  radiusMeters: number
+): GeoJSON.FeatureCollection<GeoJSON.Polygon> {
+  const points = 40;
+  const earthRadius = 6378137;
+  const latRad = (lat * Math.PI) / 180;
+  const dLat = (radiusMeters / earthRadius) * (180 / Math.PI);
+  const dLng =
+    (radiusMeters / (earthRadius * Math.max(0.1, Math.cos(latRad)))) *
+    (180 / Math.PI);
+
+  const coordinates: [number, number][] = [];
+  for (let i = 0; i <= points; i++) {
+    const theta = (i / points) * 2 * Math.PI;
+    coordinates.push([
+      lng + dLng * Math.cos(theta),
+      lat + dLat * Math.sin(theta),
+    ]);
+  }
+
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "Polygon",
+          coordinates: [coordinates],
+        },
+      },
+    ],
+  };
+}
+
+function buildRouteFeatureCollection(
+  pts: [number, number][]
+): GeoJSON.FeatureCollection<GeoJSON.LineString> {
+  if (pts.length < 2) {
+    return { type: "FeatureCollection", features: [] };
+  }
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "LineString",
+          coordinates: pts.map(([lat, lng]) => [lng, lat]),
+        },
+      },
+    ],
+  };
+}
+
+function buildPricePinHtml(price: number, isSelected: boolean): string {
   const priceText = `₹${Number(price || 0).toLocaleString("en-IN")}`;
   const bg = isSelected ? "#0071e3" : "#ffffff";
   const fg = isSelected ? "#ffffff" : "#0f172a";
@@ -73,19 +147,22 @@ function createPriceIcon(price: number, isSelected: boolean): L.DivIcon {
   const pinColor = isSelected ? "#ffffff" : "#ef4444";
   const scale = isSelected ? "scale(1.08)" : "scale(1)";
 
-  return L.divIcon({
-    className: "staysphere-price-pin",
-    html: `
-      <div style="display:flex;flex-direction:column;align-items:center;transform:${scale};transform-origin:bottom center;transition:transform 120ms ease;">
-        <button type="button" style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:9999px;background:${bg};color:${fg};border:1.5px solid ${border};font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap;box-shadow:0 4px 12px rgba(15,23,42,0.2);cursor:pointer;">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="${pinColor}" stroke="${pinColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3" fill="${bg}" stroke="none"/></svg>
-          <span>${priceText}</span>
-        </button>
-        <div style="width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:6px solid ${border};margin-top:-1px;"></div>
-      </div>`,
-    iconSize: [88, 34],
-    iconAnchor: [44, 34],
-  });
+  return `
+    <div style="display:flex;flex-direction:column;align-items:center;transform:${scale};transform-origin:bottom center;transition:transform 120ms ease;">
+      <button type="button" style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:9999px;background:${bg};color:${fg};border:1.5px solid ${border};font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap;box-shadow:0 4px 12px rgba(15,23,42,0.2);cursor:pointer;">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="${pinColor}" stroke="${pinColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3" fill="${bg}" stroke="none"/></svg>
+        <span>${priceText}</span>
+      </button>
+      <div style="width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:6px solid ${border};margin-top:-1px;"></div>
+    </div>`;
+}
+
+function buildUserPinHtml(): string {
+  return `
+    <div style="display:flex;flex-direction:column;align-items:center;">
+      <span style="padding:2px 8px;border-radius:9999px;background:#0071e3;color:#ffffff;font-size:10px;font-weight:700;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(0,113,227,0.45);border:1.5px solid #ffffff;margin-bottom:2px;">You</span>
+      <div style="width:15px;height:15px;border-radius:9999px;background:#0071e3;border:3px solid #ffffff;box-shadow:0 0 0 4px rgba(0,113,227,0.22);"></div>
+    </div>`;
 }
 
 export default function MultiPropertyMap({
@@ -99,11 +176,17 @@ export default function MultiPropertyMap({
   heightClass = "h-[360px] lg:h-[62vh]",
 }: MultiPropertyMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const markersLayerRef = useRef<L.LayerGroup | null>(null);
-  const userLayerRef = useRef<L.LayerGroup | null>(null);
-  const routeLayerRef = useRef<L.LayerGroup | null>(null);
-  const propertyMarkersRef = useRef<Map<string, L.Marker>>(new Map());
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const propertyMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
+  const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const accuracyGeoRef = useRef<GeoJSON.FeatureCollection<GeoJSON.Polygon>>({
+    type: "FeatureCollection",
+    features: [],
+  });
+  const routeGeoRef = useRef<GeoJSON.FeatureCollection<GeoJSON.LineString>>({
+    type: "FeatureCollection",
+    features: [],
+  });
   const routeCacheRef = useRef<
     Map<
       string,
@@ -120,6 +203,7 @@ export default function MultiPropertyMap({
   const selectedIdRef = useRef<string | null>(null);
   const prevSelectedIdRef = useRef<string | null>(null);
   const [pickMode, setPickMode] = useState(false);
+  const [mapError, setMapError] = useState(false);
   const [activeRoute, setActiveRoute] = useState<{
     distanceKm: number;
     durationMinutes: number;
@@ -136,7 +220,10 @@ export default function MultiPropertyMap({
   const mappableProperties = useMemo(
     () =>
       properties.filter(
-        (p) => hasValidCoords(p.latitude, p.longitude) && typeof p.latitude === "number" && typeof p.longitude === "number"
+        (p) =>
+          hasValidCoords(p.latitude, p.longitude) &&
+          typeof p.latitude === "number" &&
+          typeof p.longitude === "number"
       ),
     [properties]
   );
@@ -172,165 +259,228 @@ export default function MultiPropertyMap({
     );
   }, [userLocation, selectedProperty]);
 
-  // Initialize Leaflet map once
+  // Ensure GeoJSON overlay sources/layers exist on whichever style is loaded
+  const syncOverlayLayers = (map: maplibregl.Map) => {
+    if (!map.getStyle()) return;
+
+    if (!map.getSource("staysphere-user-accuracy")) {
+      map.addSource("staysphere-user-accuracy", {
+        type: "geojson",
+        data: accuracyGeoRef.current,
+      });
+      map.addLayer({
+        id: "staysphere-user-accuracy-fill",
+        type: "fill",
+        source: "staysphere-user-accuracy",
+        paint: {
+          "fill-color": "#0071e3",
+          "fill-opacity": 0.12,
+        },
+      });
+      map.addLayer({
+        id: "staysphere-user-accuracy-line",
+        type: "line",
+        source: "staysphere-user-accuracy",
+        paint: {
+          "line-color": "#0071e3",
+          "line-width": 1.5,
+          "line-opacity": 0.5,
+        },
+      });
+    } else {
+      const src = map.getSource("staysphere-user-accuracy") as maplibregl.GeoJSONSource | undefined;
+      src?.setData(accuracyGeoRef.current);
+    }
+
+    if (!map.getSource("staysphere-commute-route")) {
+      map.addSource("staysphere-commute-route", {
+        type: "geojson",
+        data: routeGeoRef.current,
+      });
+      map.addLayer({
+        id: "staysphere-commute-route-line",
+        type: "line",
+        source: "staysphere-commute-route",
+        layout: {
+          "line-cap": "round",
+          "line-join": "round",
+        },
+        paint: {
+          "line-color": "#0071e3",
+          "line-width": 4,
+          "line-opacity": 0.85,
+        },
+      });
+    } else {
+      const src = map.getSource("staysphere-commute-route") as maplibregl.GeoJSONSource | undefined;
+      src?.setData(routeGeoRef.current);
+    }
+  };
+
+  // Initialize MapLibre GL vector map once (zero API keys, zero PNG tile dependencies)
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const map = L.map(containerRef.current, {
-      center: [20.2961, 85.8245], // Bhubaneswar fallback center
-      zoom: 12,
-      zoomControl: true,
-      scrollWheelZoom: true,
-    });
-
     const mapTilerKey = process.env.NEXT_PUBLIC_MAPTILER_KEY;
-    const hasMapTilerKey = Boolean(mapTilerKey && !mapTilerKey.includes("ReplaceWithYours"));
+    const hasMapTilerKey = Boolean(
+      mapTilerKey && !mapTilerKey.includes("ReplaceWithYours")
+    );
+    const primaryStyle = hasMapTilerKey
+      ? `https://api.maptiler.com/maps/streets-v2/style.json?key=${mapTilerKey}`
+      : OPENFREEMAP_VECTOR_STYLE;
 
-    // Free-tier Leaflet tiles: MapTiler (when key set) -> CARTO Voyager Retina -> OpenStreetMap fallback
-    const primaryLayer = hasMapTilerKey
-      ? L.tileLayer(
-          `https://api.maptiler.com/maps/streets-v2/256/{z}/{x}/{y}.png?key=${mapTilerKey}`,
-          {
-            attribution:
-              '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-            maxZoom: 20,
-          }
-        ).addTo(map)
-      : L.tileLayer(
-          "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-          {
-            subdomains: "abcd",
-            attribution:
-              '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-            maxZoom: 20,
-          }
-        ).addTo(map);
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map({
+        container: containerRef.current,
+        style: primaryStyle,
+        center: [85.8245, 20.2961], // [lng, lat] Bhubaneswar fallback center
+        zoom: 12,
+        attributionControl: false,
+      });
+    } catch {
+      setMapError(true);
+      return;
+    }
 
-    // Fallback cleanly to standard OpenStreetMap tiles if primary provider fails or is throttled
-    let fellBackToOsm = false;
-    primaryLayer.on("tileerror", () => {
-      if (fellBackToOsm) return;
-      fellBackToOsm = true;
-      map.removeLayer(primaryLayer);
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-        maxZoom: 19,
-      }).addTo(map);
+    map.addControl(
+      new maplibregl.NavigationControl({ showCompass: false }),
+      "top-left"
+    );
+    map.addControl(
+      new maplibregl.AttributionControl({
+        compact: true,
+        customAttribution: "OpenFreeMap · OpenStreetMap contributors",
+      }),
+      "bottom-right"
+    );
+
+    let switchedToFallbackStyle = false;
+    map.on("style.load", () => {
+      syncOverlayLayers(map);
     });
 
-    const routeLayer = L.layerGroup().addTo(map);
-    const layerGroup = L.layerGroup().addTo(map);
-    const userLayer = L.layerGroup().addTo(map);
-    mapRef.current = map;
-    routeLayerRef.current = routeLayer;
-    markersLayerRef.current = layerGroup;
-    userLayerRef.current = userLayer;
+    map.on("error", () => {
+      if (switchedToFallbackStyle) return;
+      switchedToFallbackStyle = true;
+      try {
+        map.setStyle(INLINE_FALLBACK_STYLE);
+      } catch {
+        // Keep markers visible even if style swap throws during unmount
+      }
+    });
 
-    // Only drop manual pin when the user explicitly toggles Adjust pin mode
-    map.on("click", (e: L.LeafletMouseEvent) => {
+    map.on("click", (e: maplibregl.MapMouseEvent) => {
       if (!pickModeRef.current) return;
       setPickMode(false);
-      onSetCustomLocationRef.current?.(e.latlng.lat, e.latlng.lng);
+      onSetCustomLocationRef.current?.(e.lngLat.lat, e.lngLat.lng);
     });
 
-    // Ensure proper tile sizing inside dynamic/flex containers
-    const resizeTimer = window.setTimeout(() => map.invalidateSize(), 120);
+    mapRef.current = map;
+
+    const resizeTimer = window.setTimeout(() => map.resize(), 120);
     const observer =
       typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => map.invalidateSize())
+        ? new ResizeObserver(() => map.resize())
         : null;
     observer?.observe(containerRef.current);
 
     return () => {
       window.clearTimeout(resizeTimer);
       observer?.disconnect();
+      propertyMarkersRef.current.forEach((m) => m.remove());
+      propertyMarkersRef.current.clear();
+      userMarkerRef.current?.remove();
+      userMarkerRef.current = null;
       map.remove();
       mapRef.current = null;
-      routeLayerRef.current = null;
-      markersLayerRef.current = null;
-      userLayerRef.current = null;
     };
   }, []);
 
-  // Re-render property markers ONLY when mappableProperties changes (zero DOM teardown on GPS ticks)
+  // Re-render property price markers when mappableProperties change
   useEffect(() => {
     const map = mapRef.current;
-    const layerGroup = markersLayerRef.current;
-    if (!map || !layerGroup) return;
+    if (!map) return;
 
-    layerGroup.clearLayers();
+    propertyMarkersRef.current.forEach((m) => m.remove());
     propertyMarkersRef.current.clear();
 
     mappableProperties.forEach((pg) => {
       const lat = pg.latitude!;
       const lng = pg.longitude!;
-
       const isSelected = selectedIdRef.current === pg.id;
-      const marker = L.marker([lat, lng], {
-        icon: createPriceIcon(pg.startingPrice, isSelected),
-        zIndexOffset: isSelected ? 800 : 200,
-      });
 
-      marker.on("click", (e: L.LeafletMouseEvent) => {
-        L.DomEvent.stopPropagation(e);
+      const el = document.createElement("div");
+      el.className = "staysphere-price-pin";
+      el.style.zIndex = isSelected ? "20" : "5";
+      el.innerHTML = buildPricePinHtml(pg.startingPrice, isSelected);
+      el.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         onSelectRef.current(pg);
       });
 
-      marker.addTo(layerGroup);
+      const marker = new maplibregl.Marker({
+        element: el,
+        anchor: "bottom",
+      })
+        .setLngLat([lng, lat])
+        .addTo(map);
+
       propertyMarkersRef.current.set(pg.id, marker);
     });
   }, [mappableProperties]);
 
-  // Update ONLY user pin + accuracy halo + bounds fitting in O(1) when userLocation updates
+  // Update ONLY user pin + accuracy halo + bounds fitting when userLocation updates
   useEffect(() => {
     const map = mapRef.current;
-    const userLayer = userLayerRef.current;
-    if (!map || !userLayer) return;
+    if (!map) return;
 
-    userLayer.clearLayers();
+    userMarkerRef.current?.remove();
+    userMarkerRef.current = null;
+
     const boundsPoints: [number, number][] = mappableProperties.map((pg) => [
-      pg.latitude!,
       pg.longitude!,
+      pg.latitude!,
     ]);
 
     if (userLocation) {
-      const userLatLng: [number, number] = [userLocation.lat, userLocation.lng];
       const haloRadius =
         typeof userLocation.accuracy === "number" && userLocation.accuracy > 0
           ? Math.min(Math.max(userLocation.accuracy, 80), 2500)
           : 500;
-      L.circle(userLatLng, {
-        radius: haloRadius,
-        color: "#0071e3",
-        fillColor: "#0071e3",
-        fillOpacity: 0.12,
-        weight: 1.5,
-      }).addTo(userLayer);
 
-      const userIcon = L.divIcon({
-        className: "staysphere-user-pin",
-        html: `
-          <div style="display:flex;flex-direction:column;align-items:center;">
-            <span style="padding:2px 8px;border-radius:9999px;background:#0071e3;color:#ffffff;font-size:10px;font-weight:700;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(0,113,227,0.45);border:1.5px solid #ffffff;margin-bottom:2px;">You</span>
-            <div style="width:15px;height:15px;border-radius:9999px;background:#0071e3;border:3px solid #ffffff;box-shadow:0 0 0 4px rgba(0,113,227,0.22);"></div>
-          </div>`,
-        iconSize: [44, 36],
-        iconAnchor: [22, 29],
-      });
+      accuracyGeoRef.current = buildCircleFeatureCollection(
+        userLocation.lng,
+        userLocation.lat,
+        haloRadius
+      );
 
-      const tooltipText =
+      const userEl = document.createElement("div");
+      userEl.className = "staysphere-user-pin";
+      userEl.style.zIndex = "30";
+      userEl.title =
         userLocation.source === "manual"
           ? "Your selected location"
           : typeof userLocation.accuracy === "number"
           ? `Your live location (±${Math.round(userLocation.accuracy)}m)`
           : "Your live location";
+      userEl.innerHTML = buildUserPinHtml();
 
-      L.marker(userLatLng, { icon: userIcon, zIndexOffset: 1000 })
-        .bindTooltip(tooltipText, { direction: "top", offset: [0, -24] })
-        .addTo(userLayer);
+      userMarkerRef.current = new maplibregl.Marker({
+        element: userEl,
+        anchor: "bottom",
+      })
+        .setLngLat([userLocation.lng, userLocation.lat])
+        .addTo(map);
+    } else {
+      accuracyGeoRef.current = { type: "FeatureCollection", features: [] };
     }
 
-    // Include user location in bounds if reasonably nearby (<= 150km from nearest stay)
+    if (map.isStyleLoaded()) {
+      const src = map.getSource("staysphere-user-accuracy") as maplibregl.GeoJSONSource | undefined;
+      src?.setData(accuracyGeoRef.current);
+    }
+
     let nearestStayKm = Infinity;
     if (userLocation && boundsPoints.length > 0) {
       nearestStayKm = Math.min(
@@ -344,10 +494,10 @@ export default function MultiPropertyMap({
         )
       );
       if (nearestStayKm <= 150) {
-        boundsPoints.push([userLocation.lat, userLocation.lng]);
+        boundsPoints.push([userLocation.lng, userLocation.lat]);
       }
     } else if (userLocation && boundsPoints.length === 0) {
-      boundsPoints.push([userLocation.lat, userLocation.lng]);
+      boundsPoints.push([userLocation.lng, userLocation.lat]);
     }
 
     const propsKey = mappableProperties.map((p) => p.id).join(",");
@@ -376,25 +526,32 @@ export default function MultiPropertyMap({
       }
 
       if (userLocation) {
-        map.setView([userLocation.lat, userLocation.lng], 14, { animate: true });
+        map.flyTo({
+          center: [userLocation.lng, userLocation.lat],
+          zoom: 14,
+          duration: 450,
+        });
 
         if (mappableProperties.length > 0 && userLocation.source !== "manual" && nearestStayKm <= 150) {
-          const combined = L.latLngBounds(boundsPoints);
+          const bounds = new maplibregl.LngLatBounds();
+          boundsPoints.forEach((pt) => bounds.extend(pt));
           fitTimer = window.setTimeout(() => {
-            map.fitBounds(combined, {
-              padding: [42, 42],
+            map.fitBounds(bounds, {
+              padding: 48,
               maxZoom: 14,
-              animate: true,
+              duration: 500,
             });
           }, 550);
         }
       } else if (boundsPoints.length === 1) {
-        map.setView(boundsPoints[0], 14, { animate: true });
+        map.flyTo({ center: boundsPoints[0], zoom: 14, duration: 450 });
       } else if (boundsPoints.length > 1) {
-        map.fitBounds(L.latLngBounds(boundsPoints), {
-          padding: [42, 42],
+        const bounds = new maplibregl.LngLatBounds();
+        boundsPoints.forEach((pt) => bounds.extend(pt));
+        map.fitBounds(bounds, {
+          padding: 48,
           maxZoom: 14,
-          animate: true,
+          duration: 450,
         });
       }
     }
@@ -413,8 +570,9 @@ export default function MultiPropertyMap({
       const prevPg = mappableById.get(prevId);
       const prevMarker = propertyMarkersRef.current.get(prevId);
       if (prevPg && prevMarker) {
-        prevMarker.setIcon(createPriceIcon(prevPg.startingPrice, false));
-        prevMarker.setZIndexOffset(200);
+        const el = prevMarker.getElement();
+        el.style.zIndex = "5";
+        el.innerHTML = buildPricePinHtml(prevPg.startingPrice, false);
       }
     }
 
@@ -422,8 +580,9 @@ export default function MultiPropertyMap({
       const nextPg = mappableById.get(nextId);
       const nextMarker = propertyMarkersRef.current.get(nextId);
       if (nextPg && nextMarker) {
-        nextMarker.setIcon(createPriceIcon(nextPg.startingPrice, true));
-        nextMarker.setZIndexOffset(800);
+        const el = nextMarker.getElement();
+        el.style.zIndex = "20";
+        el.innerHTML = buildPricePinHtml(nextPg.startingPrice, true);
       }
     }
 
@@ -432,9 +591,14 @@ export default function MultiPropertyMap({
 
   // Draw real shortest-path road route polyline between userLocation and selectedProperty
   useEffect(() => {
-    const routeLayer = routeLayerRef.current;
-    if (!routeLayer) return;
-    routeLayer.clearLayers();
+    const map = mapRef.current;
+    const updateRouteSource = (pts: [number, number][]) => {
+      routeGeoRef.current = buildRouteFeatureCollection(pts);
+      if (map && map.isStyleLoaded()) {
+        const src = map.getSource("staysphere-commute-route") as maplibregl.GeoJSONSource | undefined;
+        src?.setData(routeGeoRef.current);
+      }
+    };
 
     if (
       !userLocation ||
@@ -442,31 +606,20 @@ export default function MultiPropertyMap({
       !hasValidCoords(selectedProperty.latitude, selectedProperty.longitude)
     ) {
       setActiveRoute(null);
+      updateRouteSource([]);
       return;
     }
 
-    const drawPolyline = (pts: [number, number][]) => {
-      routeLayer.clearLayers();
-      if (pts.length < 2) return;
-      L.polyline(pts, {
-        color: "#0071e3",
-        weight: 4,
-        opacity: 0.85,
-        lineJoin: "round",
-        lineCap: "round",
-      }).addTo(routeLayer);
-    };
-
     // Immediate local A* road-graph preview while OSRM/Google Maps street route resolves
     if (selectedDistance?.polyline && selectedDistance.polyline.length >= 2) {
-      drawPolyline(selectedDistance.polyline);
+      updateRouteSource(selectedDistance.polyline);
     }
 
     const cacheKey = `${userLocation.lat.toFixed(3)},${userLocation.lng.toFixed(3)}->${selectedProperty.id}`;
     const cached = routeCacheRef.current.get(cacheKey);
     if (cached) {
       setActiveRoute(cached);
-      drawPolyline(cached.polyline);
+      updateRouteSource(cached.polyline);
       return;
     }
 
@@ -498,7 +651,7 @@ export default function MultiPropertyMap({
           if (oldest) routeCacheRef.current.delete(oldest);
         }
         setActiveRoute(routeInfo);
-        drawPolyline(routeInfo.polyline);
+        updateRouteSource(routeInfo.polyline);
       })
       .catch(() => {
         // Keep A* road-graph polyline silently if aborted or offline
@@ -584,9 +737,17 @@ export default function MultiPropertyMap({
         </div>
       </div>
 
-      {/* Interactive Multi-Pin Map Canvas */}
+      {/* Interactive Multi-Pin Vector Map Canvas */}
       <div className={`relative w-full ${heightClass} min-h-[340px] bg-slate-100 ${pickMode ? "cursor-crosshair" : ""}`}>
-        <div ref={containerRef} className="w-full h-full z-0" style={{ width: "100%", height: "100%" }} />
+        {mapError ? (
+          <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-xs text-slate-500 gap-2">
+            <MapPin className="w-6 h-6 text-slate-400" />
+            <p className="font-semibold text-slate-700">Interactive map preview unavailable on this device.</p>
+            <p>Select any stay card to inspect exact address and directions.</p>
+          </div>
+        ) : (
+          <div ref={containerRef} className="w-full h-full z-0" style={{ width: "100%", height: "100%" }} />
+        )}
 
         {pickMode && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[500] px-3 py-1.5 rounded-full bg-slate-900/90 text-white shadow-md text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -602,13 +763,15 @@ export default function MultiPropertyMap({
           </div>
         )}
 
-        {userLocation && (
+        {userLocation && !mapError && (
           <div className="absolute top-3 right-3 z-[500] flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
-                mapRef.current?.setView([userLocation.lat, userLocation.lng], 14, {
-                  animate: true,
+                mapRef.current?.flyTo({
+                  center: [userLocation.lng, userLocation.lat],
+                  zoom: 14,
+                  duration: 450,
                 });
               }}
               className="px-2.5 py-1 rounded-full bg-white/95 hover:bg-white text-[#0071e3] border border-slate-200 shadow-sm text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
@@ -621,16 +784,18 @@ export default function MultiPropertyMap({
                 type="button"
                 onClick={() => {
                   const pts: [number, number][] = mappableProperties.map((p) => [
-                    p.latitude!,
                     p.longitude!,
+                    p.latitude!,
                   ]);
                   if (pts.length === 1) {
-                    mapRef.current?.setView(pts[0], 14, { animate: true });
+                    mapRef.current?.flyTo({ center: pts[0], zoom: 14, duration: 450 });
                   } else {
-                    mapRef.current?.fitBounds(L.latLngBounds(pts), {
-                      padding: [42, 42],
+                    const bounds = new maplibregl.LngLatBounds();
+                    pts.forEach((pt) => bounds.extend(pt));
+                    mapRef.current?.fitBounds(bounds, {
+                      padding: 48,
                       maxZoom: 14,
-                      animate: true,
+                      duration: 450,
                     });
                   }
                 }}
