@@ -21,19 +21,18 @@ export {
   type TravelMode,
 };
 
-async function fetchOsrmRoute(
+async function fetchOsrmFromBase(
+  baseUrl: string,
   originLat: number,
   originLng: number,
   destLat: number,
   destLng: number,
   mode: TravelMode
 ): Promise<RouteResult | null> {
-  const profile =
-    mode === "walking" ? "foot" : mode === "bicycling" ? "bike" : "driving";
-  const url = `https://router.project-osrm.org/route/v1/${profile}/${originLng},${originLat};${destLng},${destLat}?overview=full&geometries=geojson`;
+  const url = `${baseUrl}/${originLng},${originLat};${destLng},${destLat}?overview=full&geometries=geojson`;
 
   const res = await fetch(url, {
-    signal: AbortSignal.timeout(2500),
+    signal: AbortSignal.timeout(5000),
     headers: { Accept: "application/json" },
   });
   if (!res.ok) return null;
@@ -68,6 +67,41 @@ async function fetchOsrmRoute(
   };
 }
 
+async function fetchOsrmRoute(
+  originLat: number,
+  originLng: number,
+  destLat: number,
+  destLng: number,
+  mode: TravelMode
+): Promise<RouteResult | null> {
+  const profile =
+    mode === "walking" ? "foot" : mode === "bicycling" ? "bike" : "driving";
+  const osmDeProfile =
+    mode === "walking" ? "foot" : mode === "bicycling" ? "bike" : "car";
+
+  const endpoints = [
+    `https://router.project-osrm.org/route/v1/${profile}`,
+    `https://routing.openstreetmap.de/routed-${osmDeProfile}/route/v1/driving`,
+  ];
+
+  for (const base of endpoints) {
+    try {
+      const route = await fetchOsrmFromBase(
+        base,
+        originLat,
+        originLng,
+        destLat,
+        destLng,
+        mode
+      );
+      if (route && route.polyline.length >= 2) return route;
+    } catch {
+      // try next OSRM endpoint
+    }
+  }
+  return null;
+}
+
 async function fetchGoogleRoute(
   originLat: number,
   originLng: number,
@@ -77,7 +111,10 @@ async function fetchGoogleRoute(
   apiKey: string
 ): Promise<RouteResult | null> {
   const url = `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${originLat},${originLng}&destinations=${destLat},${destLng}&mode=${mode}&key=${apiKey}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+  const [res, osrmRoadGeometry] = await Promise.all([
+    fetch(url, { signal: AbortSignal.timeout(3500) }),
+    fetchOsrmRoute(originLat, originLng, destLat, destLng, mode).catch(() => null),
+  ]);
   if (!res.ok) return null;
 
   const data = await res.json();
@@ -86,7 +123,9 @@ async function fetchGoogleRoute(
 
   const meters = element.distance.value;
   const seconds = element.duration.value;
-  const localGraph = findShortestRoadPath(originLat, originLng, destLat, destLng, mode, "astar");
+  const localGraph =
+    osrmRoadGeometry ??
+    findShortestRoadPath(originLat, originLng, destLat, destLng, mode, "astar");
 
   return {
     distanceKm: parseFloat((meters / 1000).toFixed(1)),
@@ -173,6 +212,8 @@ export async function solveOptimalRoute(
   }
 
   const finalResult = result ?? localFallback();
-  await setCached(cacheKey, finalResult, 600);
+  // Only cache real street-level routes for 10 min; short TTL for fallbacks so transient OSRM errors self-heal
+  const ttlSeconds = result ? 600 : 15;
+  await setCached(cacheKey, finalResult, ttlSeconds);
   return finalResult;
 }

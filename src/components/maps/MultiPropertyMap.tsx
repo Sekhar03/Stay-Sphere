@@ -647,18 +647,51 @@ export default function MultiPropertyMap({
       }),
     })
       .then((r) => (r.ok ? r.json() : null))
-      .then((res) => {
+      .then(async (res) => {
         if (!res?.success || !res?.data) return;
-        const routeInfo = {
+        let routeInfo = {
           distanceKm: Number(res.data.distanceKm),
           durationMinutes: Number(res.data.durationMinutes),
           source: String(res.data.source || "ASTAR_ROAD_GRAPH"),
           polyline: Array.isArray(res.data.polyline) ? res.data.polyline : [],
         };
-        routeCacheRef.current.set(cacheKey, routeInfo);
-        if (routeCacheRef.current.size > 80) {
-          const oldest = routeCacheRef.current.keys().next().value;
-          if (oldest) routeCacheRef.current.delete(oldest);
+
+        // If server fell back to coarse local graph / geodesic line, try browser-side OSRM road geometry
+        if (
+          routeInfo.source !== "OSRM_ROAD_GRAPH" &&
+          routeInfo.polyline.length <= 20
+        ) {
+          try {
+            const osrmRes = await fetch(
+              `https://router.project-osrm.org/route/v1/driving/${userLocation.lng},${userLocation.lat};${selectedProperty.longitude},${selectedProperty.latitude}?overview=full&geometries=geojson`,
+              { signal: controller.signal }
+            );
+            if (osrmRes.ok) {
+              const osrmData = await osrmRes.json();
+              const r0 = osrmData?.routes?.[0];
+              if (osrmData?.code === "Ok" && Array.isArray(r0?.geometry?.coordinates)) {
+                routeInfo = {
+                  distanceKm: parseFloat((Number(r0.distance ?? 0) / 1000).toFixed(1)),
+                  durationMinutes: Math.max(1, Math.ceil(Number(r0.duration ?? 0) / 60)),
+                  source: "OSRM_ROAD_GRAPH",
+                  polyline: r0.geometry.coordinates.map(([lng, lat]: [number, number]) => [
+                    lat,
+                    lng,
+                  ]),
+                };
+              }
+            }
+          } catch {
+            // keep existing routeInfo
+          }
+        }
+
+        if (routeInfo.source === "OSRM_ROAD_GRAPH" || routeInfo.source === "GOOGLE_MAPS_API") {
+          routeCacheRef.current.set(cacheKey, routeInfo);
+          if (routeCacheRef.current.size > 80) {
+            const oldest = routeCacheRef.current.keys().next().value;
+            if (oldest) routeCacheRef.current.delete(oldest);
+          }
         }
         setActiveRoute(routeInfo);
         updateRouteSource(routeInfo.polyline);
