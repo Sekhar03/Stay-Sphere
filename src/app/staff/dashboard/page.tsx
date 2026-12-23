@@ -43,6 +43,7 @@ export default function StaffDashboardPage() {
     | "dashboard"
     | "property"
     | "bookings"
+    | "visits"
     | "tenants"
     | "meter"
     | "rent"
@@ -88,6 +89,8 @@ export default function StaffDashboardPage() {
   const [announcements, setAnnouncements] = useState<any[]>([]);
   const [tenantList, setTenantList] = useState<any[]>([]);
   const [moveOutNotices, setMoveOutNotices] = useState<any[]>([]);
+  const [visits, setVisits] = useState<any[]>([]);
+  const [updatingVisitId, setUpdatingVisitId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [onboardingSubmitting, setOnboardingSubmitting] = useState(false);
 
@@ -116,7 +119,7 @@ export default function StaffDashboardPage() {
   const loadStaffData = async () => {
     setLoading(true);
     try {
-      const [overviewRes, bookingsRes, rentRes, ticketsRes, annRes, bedsRes, tenantsRes, elecRes, noticesRes] = await Promise.all([
+      const [overviewRes, bookingsRes, rentRes, ticketsRes, annRes, bedsRes, tenantsRes, elecRes, noticesRes, visitsRes] = await Promise.all([
         fetch("/api/staff/overview"),
         fetch("/api/bookings"),
         fetch("/api/owner/rent"),
@@ -126,6 +129,7 @@ export default function StaffDashboardPage() {
         fetch("/api/owner/tenants"),
         fetch("/api/owner/electricity"),
         fetch("/api/owner/notices"),
+        fetch("/api/properties/visits"),
       ]);
 
       if (overviewRes.status === 401 || overviewRes.status === 403) {
@@ -152,6 +156,10 @@ export default function StaffDashboardPage() {
       if (annRes.ok) {
         const data = await annRes.json();
         setAnnouncements(data.announcements || []);
+      }
+      if (visitsRes.ok) {
+        const data = await visitsRes.json();
+        setVisits(data.visits || []);
       }
       if (bedsRes.ok) {
         const data = await bedsRes.json();
@@ -412,6 +420,30 @@ export default function StaffDashboardPage() {
     }
   };
 
+  const handleUpdateVisitStatus = async (
+    visitId: string,
+    status: "CONFIRMED" | "COMPLETED" | "CANCELLED"
+  ) => {
+    setUpdatingVisitId(visitId);
+    try {
+      const res = await fetch("/api/properties/visits", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visitId, status }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || "Failed to update visit");
+      }
+      setVisits((prev) => prev.map((v) => (v.id === visitId ? { ...v, status } : v)));
+      triggerToast(`Visit marked as ${status.toLowerCase()}.`);
+    } catch (err: any) {
+      triggerToast(err?.message || "Could not update visit status.");
+    } finally {
+      setUpdatingVisitId(null);
+    }
+  };
+
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     router.replace("/owner");
@@ -424,6 +456,7 @@ export default function StaffDashboardPage() {
     { id: "meter", label: "Meter Readings & Bills", icon: Zap },
     { id: "tenants", label: "Tenants & Onboarding", icon: Users },
     { id: "bookings", label: "Booking Operations", icon: CalendarCheck },
+    { id: "visits", label: "Property Visits", icon: Clock },
     { id: "rent", label: "Rent & Collections", icon: CreditCard },
     { id: "maintenance", label: "Maintenance & Complaints", icon: Wrench },
     { id: "announcements", label: "Announcements", icon: Megaphone },
@@ -912,6 +945,86 @@ export default function StaffDashboardPage() {
                       </button>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* VISITS MANAGEMENT */}
+              {activeTab === "visits" && (
+                <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
+                  <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Scheduled Property Visits</h3>
+                      <p className="text-xs text-slate-500">
+                        Confirm upcoming tours and mark completed visits
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-slate-500">
+                      {visits.length} total
+                    </span>
+                  </div>
+                  {visits.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-400">
+                      No scheduled property visits yet.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {visits.map((v) => (
+                        <div
+                          key={v.id}
+                          className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-900">{v.name}</span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
+                                {v.status}
+                              </span>
+                            </div>
+                            <div className="text-slate-600">
+                              {v.phone}
+                              {v.property?.name ? ` • ${v.property.name}` : ""}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {new Date(v.visitDate).toLocaleDateString("en-IN")} · {v.timeSlot}
+                              {v.sharingInterest ? ` · ${v.sharingInterest}` : ""}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {v.status === "SCHEDULED" && (
+                              <button
+                                type="button"
+                                disabled={updatingVisitId === v.id}
+                                onClick={() => handleUpdateVisitStatus(v.id, "CONFIRMED")}
+                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                Confirm
+                              </button>
+                            )}
+                            {(v.status === "SCHEDULED" || v.status === "CONFIRMED") && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={updatingVisitId === v.id}
+                                  onClick={() => handleUpdateVisitStatus(v.id, "COMPLETED")}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  Complete
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={updatingVisitId === v.id}
+                                  onClick={() => handleUpdateVisitStatus(v.id, "CANCELLED")}
+                                  className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
