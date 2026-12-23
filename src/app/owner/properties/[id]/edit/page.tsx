@@ -14,6 +14,10 @@ import {
   AlertCircle,
 } from "lucide-react";
 import MediaUploader from "@/components/media/MediaUploader";
+import PropertyInventoryManager, {
+  type EditableRoom,
+  type EditableVirtualTour,
+} from "@/components/owner/PropertyInventoryManager";
 
 const LocationPickerMap = dynamic(() => import("@/components/maps/LocationPickerMap"), {
   ssr: false,
@@ -60,21 +64,30 @@ export default function EditPropertyPage() {
   const [longitude, setLongitude] = useState(85.8245);
 
   const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [availableAmenities, setAvailableAmenities] = useState<{ id: string; name: string; category?: string | null }[]>([]);
+  const [selectedAmenityIds, setSelectedAmenityIds] = useState<string[]>([]);
+  const [rooms, setRooms] = useState<EditableRoom[]>([]);
+  const [virtualTours, setVirtualTours] = useState<EditableVirtualTour[]>([]);
 
   useEffect(() => {
     if (!propertyId) return;
     let active = true;
     setLoading(true);
-    fetch(`/api/properties/${propertyId}`)
-      .then(async (res) => {
+    Promise.all([
+      fetch(`/api/properties/${propertyId}`).then(async (res) => {
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.property) {
           throw new Error(data?.error || "Failed to load property details");
         }
         return data.property;
-      })
-      .then((p) => {
+      }),
+      fetch("/api/amenities")
+        .then((res) => (res.ok ? res.json() : { amenities: [] }))
+        .catch(() => ({ amenities: [] })),
+    ])
+      .then(([p, amenitiesData]) => {
         if (!active) return;
+        setAvailableAmenities(Array.isArray(amenitiesData?.amenities) ? amenitiesData.amenities : []);
         setName(p.name || "");
         setDescription(p.description || "");
         setPropertyType(p.propertyType || "PG");
@@ -103,6 +116,12 @@ export default function EditPropertyPage() {
 
         const urls = Array.isArray(p.media) ? p.media.map((m: any) => m.url).filter(Boolean) : [];
         setImageUrls(urls);
+        const propAmenityIds = Array.isArray(p.propertyAmenities)
+          ? p.propertyAmenities.map((pa: any) => pa.amenityId || pa.amenity?.id).filter(Boolean)
+          : [];
+        setSelectedAmenityIds(propAmenityIds);
+        setRooms(Array.isArray(p.rooms) ? p.rooms : []);
+        setVirtualTours(Array.isArray(p.virtualTours) ? p.virtualTours : []);
       })
       .catch((err) => {
         if (active) setError(err?.message || "Could not load property");
@@ -227,6 +246,7 @@ export default function EditPropertyPage() {
             longitude: Number(longitude),
           },
           images: imageUrls,
+          amenityIds: selectedAmenityIds,
           resubmit: verificationStatus === "REJECTED",
         }),
       });
@@ -535,10 +555,44 @@ export default function EditPropertyPage() {
               </div>
             </div>
 
-            {/* 4. Photos */}
+            {/* 4. Amenities */}
+            {availableAmenities.length > 0 && (
+              <div className="space-y-3">
+                <h2 className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-2">
+                  4. Property Amenities
+                </h2>
+                <div className="flex flex-wrap gap-2">
+                  {availableAmenities.map((amenity) => {
+                    const checked = selectedAmenityIds.includes(amenity.id);
+                    return (
+                      <button
+                        key={amenity.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedAmenityIds((prev) =>
+                            checked
+                              ? prev.filter((id) => id !== amenity.id)
+                              : [...prev, amenity.id]
+                          )
+                        }
+                        className={`px-3 py-1.5 rounded-full border text-xs font-semibold transition cursor-pointer ${
+                          checked
+                            ? "bg-blue-600 border-blue-600 text-white"
+                            : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {amenity.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 5. Photos */}
             <div className="space-y-4">
               <h2 className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-2">
-                4. Property Photos
+                5. Property Photos
               </h2>
               <MediaUploader
                 propertyId={propertyId}
@@ -570,6 +624,15 @@ export default function EditPropertyPage() {
             </div>
           </form>
         </div>
+
+        {propertyId && (
+          <PropertyInventoryManager
+            propertyId={propertyId}
+            initialRooms={rooms}
+            initialTours={virtualTours}
+            defaultDeposit={securityDeposit}
+          />
+        )}
       </div>
     </div>
   );

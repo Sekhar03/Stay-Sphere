@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { WifiOff, Gauge, LogIn, ShieldCheck, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
@@ -17,6 +18,7 @@ import {
  * - #8 Session Expiry: Confirms draft state was persisted before auth teardown
  */
 export default function GlobalUIStateMonitor() {
+  const router = useRouter();
   const { isOnline, isSlowNetwork, effectiveType } = useNetworkStatus();
   const wasOfflineRef = useRef(false);
   const [dismissedSlow, setDismissedSlow] = useState(false);
@@ -38,6 +40,52 @@ export default function GlobalUIStateMonitor() {
       setDismissedSlow(false);
     }
   }, [isSlowNetwork]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const cap = (window as any).Capacitor;
+    if (!cap?.isNativePlatform?.()) return;
+
+    const appPlugin = cap?.Plugins?.App;
+    if (!appPlugin?.addListener) return;
+
+    let urlHandle: { remove?: () => void } | undefined;
+    let backHandle: { remove?: () => void } | undefined;
+
+    Promise.resolve(
+      appPlugin.addListener("appUrlOpen", (event: { url?: string }) => {
+        if (!event?.url) return;
+        try {
+          const parsed = new URL(event.url);
+          const targetPath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+          if (targetPath && targetPath.startsWith("/")) {
+            router.push(targetPath);
+          }
+        } catch {
+          // ignore malformed deep link URL
+        }
+      })
+    ).then((handle) => {
+      urlHandle = handle;
+    });
+
+    Promise.resolve(
+      appPlugin.addListener("backButton", ({ canGoBack }: { canGoBack?: boolean }) => {
+        if (canGoBack && window.history.length > 1) {
+          window.history.back();
+        } else {
+          appPlugin.exitApp?.();
+        }
+      })
+    ).then((handle) => {
+      backHandle = handle;
+    });
+
+    return () => {
+      urlHandle?.remove?.();
+      backHandle?.remove?.();
+    };
+  }, [router]);
 
   useEffect(() => {
     return onSessionExpired((detail) => {

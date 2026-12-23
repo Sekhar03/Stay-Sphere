@@ -2205,6 +2205,25 @@ export default function TenantDashboard() {
             </div>
 
             <div className="flex gap-2">
+              {(() => {
+                const paidPaymentId =
+                  typeof showReceiptModal === "object"
+                    ? showReceiptModal?.invoices
+                        ?.flatMap((inv: any) => inv.payments || [])
+                        ?.find((p: any) => p.status === "SUCCESS" || p.status === "CAPTURED")?.id
+                    : null;
+                return paidPaymentId ? (
+                  <a
+                    href={`/api/invoices/${paidPaymentId}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Tax Receipt</span>
+                  </a>
+                ) : null;
+              })()}
               <button
                 onClick={() => {
                   const text = encodeURIComponent(

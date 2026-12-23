@@ -39,7 +39,7 @@ import PropertyCard from "@/components/property/PropertyCard";
 const ScheduleVisitModal = dynamic(() => import("@/components/booking/ScheduleVisitModal"), { ssr: false });
 import SafeImage from "@/components/ui/SafeImage";
 import CustomSelect from "@/components/ui/CustomSelect";
-import type { GeolocationStatus } from "@/components/maps/MultiPropertyMap";
+import type { GeolocationStatus, MapBounds } from "@/components/maps/MultiPropertyMap";
 import { POPULAR_LANDMARKS, estimateCommute } from "@/lib/maps/landmarks";
 
 const MultiPropertyMap = dynamic(
@@ -193,6 +193,7 @@ export default function HomePage() {
   // View mode: Grid vs Split List + Map
   const [viewMode, setViewMode] = useState<"grid" | "split">("grid");
   const [focusedMapProperty, setFocusedMapProperty] = useState<PGPropertySummary | null>(null);
+  const [mapBounds, setMapBounds] = useState<MapBounds | null>(null);
   const [userLocation, setUserLocation] = useState<{
     lat: number;
     lng: number;
@@ -402,9 +403,21 @@ export default function HomePage() {
   }, [properties, selectedLandmark]);
 
   const displayedProperties = useMemo(() => {
-    const base = shortlistOnly
+    let base = shortlistOnly
       ? properties.filter((p) => shortlistIds.includes(p.id))
       : properties;
+
+    if (mapBounds) {
+      base = base.filter((p) => {
+        if (typeof p.latitude !== "number" || typeof p.longitude !== "number") return false;
+        return (
+          p.latitude <= mapBounds.north &&
+          p.latitude >= mapBounds.south &&
+          p.longitude <= mapBounds.east &&
+          p.longitude >= mapBounds.west
+        );
+      });
+    }
 
     const activeDistMap = userLocation
       ? userCommuteById
@@ -1200,6 +1213,9 @@ export default function HomePage() {
                     locationStatus={locationStatus}
                     onRequestLocation={requestUserLocation}
                     onSetCustomLocation={(lat, lng) => applyResolvedLocation(lat, lng, 25, "manual")}
+                    onSearchThisArea={(bounds) => setMapBounds(bounds)}
+                    isAreaFiltered={Boolean(mapBounds)}
+                    onClearAreaFilter={() => setMapBounds(null)}
                     heightClass="h-[340px] lg:h-[66vh]"
                   />
                 </div>

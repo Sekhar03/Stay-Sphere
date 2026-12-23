@@ -2,20 +2,27 @@
 
 ## Supported Versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Security updates and patches are actively maintained for the current `main` branch of **StaySphere** (`v1.x`).
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+| 1.x     | :white_check_mark: |
+| < 1.0   | :x:                |
+
+## Built-in Security Controls
+
+- **Authentication & RBAC**: HTTP-only signed JWT sessions with role-based access control (`CUSTOMER_TENANT`, `PG_OWNER`, `PG_STAFF`, `SUPER_ADMIN`) and property ownership verification.
+- **Input & URL Validation**: Strict Zod schema validation on all API routes, including protocol checks blocking `javascript:`, `data:`, and protocol-relative URLs.
+- **Payment Integrity**: Server-side HMAC-SHA256 signature verification for payment callbacks and webhooks, plus transactional bed-hold isolation to prevent double-booking.
+- **Sensitive Data Handling**: KYC documents and private media are served via authenticated `secure-view` routes rather than unauthenticated public URLs.
 
 ## Reporting a Vulnerability
 
-Use this section to tell people how to report a vulnerability.
+If you discover a security vulnerability in StaySphere:
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+1. **Do not** open a public GitHub issue with exploit details.
+2. Email **security@staysphere.in** (or use GitHub Private Vulnerability Reporting) with:
+   - Affected endpoint, component, or file path
+   - Reproduction steps or proof-of-concept
+   - Potential impact assessment
+3. We aim to acknowledge reports within **48 hours** and provide a remediation timeline within **7 business days**.

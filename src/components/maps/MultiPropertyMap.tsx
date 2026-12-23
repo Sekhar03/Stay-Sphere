@@ -36,6 +36,13 @@ export type GeolocationStatus =
   | "denied"
   | "unavailable";
 
+export interface MapBounds {
+  north: number;
+  south: number;
+  east: number;
+  west: number;
+}
+
 interface MultiPropertyMapProps {
   properties: MapPropertyItem[];
   selectedPropertyId?: string | null;
@@ -49,6 +56,9 @@ interface MultiPropertyMapProps {
   locationStatus?: GeolocationStatus;
   onRequestLocation?: () => void;
   onSetCustomLocation?: (lat: number, lng: number) => void;
+  onSearchThisArea?: (bounds: MapBounds) => void;
+  isAreaFiltered?: boolean;
+  onClearAreaFilter?: () => void;
   heightClass?: string;
 }
 
@@ -160,8 +170,12 @@ export default function MultiPropertyMap({
   locationStatus = "idle",
   onRequestLocation,
   onSetCustomLocation,
+  onSearchThisArea,
+  isAreaFiltered = false,
+  onClearAreaFilter,
   heightClass = "h-[360px] lg:h-[62vh]",
 }: MultiPropertyMapProps) {
+  const [mapMoved, setMapMoved] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const propertyMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
@@ -365,6 +379,11 @@ export default function MultiPropertyMap({
       if (!pickModeRef.current) return;
       setPickMode(false);
       onSetCustomLocationRef.current?.(e.lngLat.lat, e.lngLat.lng);
+    });
+
+    map.on("dragend", () => setMapMoved(true));
+    map.on("zoomend", (e: any) => {
+      if (e?.originalEvent) setMapMoved(true);
     });
 
     mapRef.current = map;
@@ -751,6 +770,43 @@ export default function MultiPropertyMap({
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[500] px-3 py-1.5 rounded-full bg-white/95 backdrop-blur-md border border-slate-200 shadow-md text-[11px] font-medium text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0071e3]" />
             Detecting your location...
+          </div>
+        )}
+
+        {!mapError && onSearchThisArea && (mapMoved || isAreaFiltered) && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[500] flex items-center gap-1.5">
+            {mapMoved && (
+              <button
+                type="button"
+                onClick={() => {
+                  const b = mapRef.current?.getBounds();
+                  if (!b) return;
+                  setMapMoved(false);
+                  onSearchThisArea({
+                    north: b.getNorth(),
+                    south: b.getSouth(),
+                    east: b.getEast(),
+                    west: b.getWest(),
+                  });
+                }}
+                className="px-3 py-1.5 rounded-full bg-slate-900/95 hover:bg-slate-900 text-white shadow-md text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <MapPin className="w-3 h-3" />
+                Search this area
+              </button>
+            )}
+            {isAreaFiltered && onClearAreaFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMapMoved(false);
+                  onClearAreaFilter();
+                }}
+                className="px-2.5 py-1.5 rounded-full bg-white/95 hover:bg-white text-slate-700 border border-slate-200 shadow-md text-[11px] font-semibold cursor-pointer transition-colors"
+              >
+                Reset area
+              </button>
+            )}
           </div>
         )}
 

@@ -20,6 +20,7 @@ import {
   GraduationCap,
   ChevronRight,
   ArrowRight,
+  Bell,
 } from "lucide-react";
 
 const SPACE_OPTIONS = [
@@ -69,9 +70,15 @@ export default function Navbar() {
   const [selectedCity, setSelectedCity] = useState("Bhubaneswar");
   const [spacesDropdownOpen, setSpacesDropdownOpen] = useState(false);
   const [loginDropdownOpen, setLoginDropdownOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<
+    { id: string; title: string; message: string; link?: string | null; isRead: boolean; createdAt: string }[]
+  >([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [currentPropertyType, setCurrentPropertyType] = useState("");
   const dropdownRef = React.useRef<HTMLDivElement>(null);
   const loginDropdownRef = React.useRef<HTMLDivElement>(null);
+  const notifRef = React.useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const updateCurrentPropertyType = () => {
@@ -97,10 +104,49 @@ export default function Navbar() {
       if (loginDropdownRef.current && !loginDropdownRef.current.contains(event.target as Node)) {
         setLoginDropdownOpen(false);
       }
+      if (notifRef.current && !notifRef.current.contains(event.target as Node)) {
+        setNotifOpen(false);
+      }
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setNotifications([]);
+      setUnreadCount(0);
+      return;
+    }
+    let active = true;
+    fetch("/api/notifications")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setNotifications(Array.isArray(data.notifications) ? data.notifications : []);
+        setUnreadCount(Number(data.unreadCount ?? 0));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser, pathname]);
+
+  const handleMarkAllRead = async () => {
+    try {
+      const res = await fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markAll: true }),
+      });
+      if (res.ok) {
+        setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+        setUnreadCount(0);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const handleSelectSpace = (opt: typeof SPACE_OPTIONS[0]) => {
     setSpacesDropdownOpen(false);
@@ -328,6 +374,78 @@ export default function Navbar() {
                     Resident
                   </Link>
                 )}
+
+                <div className="relative" ref={notifRef}>
+                  <button
+                    type="button"
+                    onClick={() => setNotifOpen((prev) => !prev)}
+                    title="Notifications"
+                    aria-label="Notifications"
+                    className="relative p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    <Bell className="w-4 h-4" />
+                    {unreadCount > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                        {unreadCount > 9 ? "9+" : unreadCount}
+                      </span>
+                    )}
+                  </button>
+                  {notifOpen && (
+                    <div className="absolute right-0 top-full mt-2 w-80 rounded-2xl bg-white shadow-2xl border border-slate-200 z-50 overflow-hidden">
+                      <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-900">Notifications</span>
+                        {unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleMarkAllRead}
+                            className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                          >
+                            Mark all read
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                        {notifications.length === 0 ? (
+                          <div className="p-4 text-center text-xs text-slate-400">
+                            No notifications yet.
+                          </div>
+                        ) : (
+                          notifications.map((n) => (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={async () => {
+                                if (!n.isRead) {
+                                  await fetch("/api/notifications", {
+                                    method: "PATCH",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ id: n.id }),
+                                  }).catch(() => {});
+                                  setNotifications((prev) =>
+                                    prev.map((item) =>
+                                      item.id === n.id ? { ...item, isRead: true } : item
+                                    )
+                                  );
+                                  setUnreadCount((c) => Math.max(0, c - 1));
+                                }
+                                setNotifOpen(false);
+                                if (n.link) router.push(n.link);
+                              }}
+                              className={`w-full text-left px-4 py-2.5 hover:bg-slate-50 transition-colors cursor-pointer ${
+                                n.isRead ? "opacity-75" : "bg-blue-50/40"
+                              }`}
+                            >
+                              <div className="text-xs font-semibold text-slate-900">{n.title}</div>
+                              <div className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">
+                                {n.message}
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-2 pl-3 border-l border-slate-200">
                   <div className="text-right">

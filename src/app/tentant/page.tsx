@@ -1,1 +1,5 @@
-export { default } from "../tenant/page";
+import { redirect } from "next/navigation";
+
+export default function TentantRedirectPage() {
+  redirect("/tenant");
+}

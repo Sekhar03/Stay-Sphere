@@ -320,6 +320,18 @@ export const createRoomSchema = propertyRoomInputSchema.extend({
   propertyId: z.string(),
 });
 
+export const updateRoomSchema = z.object({
+  roomNumber: z.string().min(1).max(30).optional(),
+  floorNumber: z.number().int().min(0).max(50).optional(),
+  sharingType: z.nativeEnum(SharingType).optional(),
+  monthlyRent: z.number().positive("Monthly rent must be greater than 0").optional(),
+  securityDeposit: z.number().nonnegative().optional(),
+  hasAttachedBath: z.boolean().optional(),
+  hasBalcony: z.boolean().optional(),
+  hasAirCondition: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+});
+
 // Partial update / resubmit property schema for Owner / Admin
 export const updatePropertySchema = z.object({
   name: z.string().min(3, "Property name must be at least 3 characters").max(100).optional(),
@@ -363,6 +375,15 @@ export const createVirtualTourSchema = z.object({
   assetType: z.enum(["PANORAMA_360", "GLTF_3D"]),
   assetUrl: safeUrlSchema,
   hotspotsJson: z.any().optional(),
+});
+
+export const updateVirtualTourSchema = z.object({
+  roomId: z.string().nullable().optional(),
+  title: z.string().min(2).max(120).optional(),
+  assetType: z.enum(["PANORAMA_360", "GLTF_3D"]).optional(),
+  assetUrl: safeUrlSchema.optional(),
+  hotspotsJson: z.any().optional(),
+  sortOrder: z.number().int().min(0).optional(),
 });
 
 // Booking schema
