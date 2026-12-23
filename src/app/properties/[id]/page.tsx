@@ -84,6 +84,10 @@ export default function PropertyDetailsPage() {
 
   // Schedule visit modal state
   const [visitModalOpen, setVisitModalOpen] = useState(false);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [bookingKycPending, setBookingKycPending] = useState(false);
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -907,6 +911,99 @@ export default function PropertyDetailsPage() {
                   <div className="text-center py-8 text-slate-400 text-xs">
                     No resident reviews published yet.
                   </div>
+                )}
+
+                {currentUser && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (reviewComment.trim().length < 10) {
+                        setReviewFeedback({
+                          type: "error",
+                          text: "Please write at least 10 characters in your review.",
+                        });
+                        return;
+                      }
+                      setReviewSubmitting(true);
+                      setReviewFeedback(null);
+                      try {
+                        const res = await fetch("/api/reviews", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            propertyId: property.id,
+                            rating: reviewRating,
+                            comment: reviewComment.trim(),
+                            photos: [],
+                          }),
+                        });
+                        const data = await res.json().catch(() => null);
+                        if (!res.ok) {
+                          throw new Error(data?.error || "Could not submit review");
+                        }
+                        setReviewComment("");
+                        setReviewFeedback({
+                          type: "success",
+                          text: "Review submitted! It will appear once approved by moderation.",
+                        });
+                      } catch (err: any) {
+                        setReviewFeedback({
+                          type: "error",
+                          text: err?.message || "Failed to submit review",
+                        });
+                      } finally {
+                        setReviewSubmitting(false);
+                      }
+                    }}
+                    className="pt-4 border-t border-slate-200 space-y-3"
+                  >
+                    <h4 className="text-xs font-bold text-slate-900">Write a Resident Review</h4>
+                    {reviewFeedback && (
+                      <div
+                        className={`p-2.5 rounded-lg text-xs border ${
+                          reviewFeedback.type === "success"
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                            : "bg-rose-50 border-rose-200 text-rose-700"
+                        }`}
+                      >
+                        {reviewFeedback.text}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          onClick={() => setReviewRating(star)}
+                          className="cursor-pointer p-0.5"
+                          aria-label={`Rate ${star} stars`}
+                        >
+                          <Star
+                            className={`w-5 h-5 ${
+                              star <= reviewRating
+                                ? "fill-amber-400 text-amber-400"
+                                : "text-slate-300"
+                            }`}
+                          />
+                        </button>
+                      ))}
+                      <span className="text-xs text-slate-500 ml-1">{reviewRating}/5</span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="Share your experience with rooms, food, WiFi, and management..."
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800"
+                    />
+                    <button
+                      type="submit"
+                      disabled={reviewSubmitting}
+                      className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {reviewSubmitting ? "Submitting..." : "Submit Review"}
+                    </button>
+                  </form>
                 )}
               </div>
             )}

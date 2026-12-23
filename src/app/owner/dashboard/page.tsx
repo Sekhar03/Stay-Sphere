@@ -124,6 +124,24 @@ export default function OwnerDashboardPage() {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [tenantList, setTenantList] = useState<any[]>([]);
+
+  const downloadCsv = (filename: string, headers: string[], rows: (string | number | null | undefined)[][]) => {
+    const sanitizeCell = (v: string | number | null | undefined) => {
+      const raw = String(v ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const csv = [headers.map(sanitizeCell).join(","), ...rows.map((r) => r.map(sanitizeCell).join(","))].join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
   const [moveOutNotices, setMoveOutNotices] = useState<any[]>([]);
   const [inspectNoticeModal, setInspectNoticeModal] = useState<any>(null);
   const [inspectDeductions, setInspectDeductions] = useState(0);
@@ -1692,6 +1710,30 @@ export default function OwnerDashboardPage() {
                           Accept resident leave requests, confirm notice start dates, verify room inspection & settle refundable deposit
                         </p>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadCsv(
+                            `staysphere-tenants-${new Date().toISOString().slice(0, 10)}.csv`,
+                            ["Name", "Email", "Phone", "Property", "Room", "Bed", "Monthly Rent", "Status"],
+                            tenantList.map((t: any) => [
+                              t.name || t.tenantName || "",
+                              t.email || "",
+                              t.phone || "",
+                              t.propertyName || "",
+                              t.roomNumber || "",
+                              t.bedNumber || "",
+                              t.monthlyRent ?? "",
+                              t.status || "ACTIVE",
+                            ])
+                          );
+                          toast.success("Tenant roster CSV downloaded!");
+                        }}
+                        className="btn-press px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Export Tenants CSV</span>
+                      </button>
                     </div>
 
                     {moveOutNotices.length === 0 ? (
@@ -2157,7 +2199,25 @@ export default function OwnerDashboardPage() {
                         </button>
 
                         <button
-                          onClick={() => toast.success("Monthly rent statement exported & downloaded!")}
+                          type="button"
+                          onClick={() => {
+                            downloadCsv(
+                              `staysphere-rent-ledger-${new Date().toISOString().slice(0, 10)}.csv`,
+                              ["Resident", "Property", "Room", "Billing Month", "Due Date", "Amount", "Late Fee", "Total Payable", "Status"],
+                              rentSchedules.map((rs: any) => [
+                                rs.tenantProfile?.user?.name || rs.tenantName || "",
+                                rs.propertyName || "",
+                                rs.roomNumber || "",
+                                rs.billingMonth ? new Date(rs.billingMonth).toISOString().slice(0, 7) : "",
+                                rs.dueDate ? new Date(rs.dueDate).toISOString().slice(0, 10) : "",
+                                rs.amount ?? 0,
+                                rs.lateFee ?? 0,
+                                rs.totalPayable ?? rs.amount ?? 0,
+                                rs.status || "",
+                              ])
+                            );
+                            toast.success("Monthly rent statement CSV downloaded!");
+                          }}
                           style={{ WebkitTapHighlightColor: "transparent" }}
                           className="btn-press px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
                         >
